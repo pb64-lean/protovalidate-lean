@@ -7,7 +7,7 @@ compiles the generated modules against the grpc-lean base types and the
 Protovalidate runtime.
 """
 
-load("@rules_lean//lean:defs.bzl", "lean_library")
+load("@rules_lean//lean:defs.bzl", "LeanGeneratedSourceInfo", "lean_library")
 
 def _default_module_prefix(name):
     """PascalCase a target name, matching lean_proto_library's default."""
@@ -126,6 +126,7 @@ trap 'rm -rf "$TMP"' EXIT
     return [
         DefaultInfo(files = depset(outputs)),
         OutputGroupInfo(lean_srcs = depset(outputs)),
+        LeanGeneratedSourceInfo(lean_srcs = depset(outputs)),
         _LeanProtovalidateGenInfo(
             lean_srcs = depset(outputs),
             module_prefix = module_prefix,
@@ -140,6 +141,7 @@ trap 'rm -rf "$TMP"' EXIT
 _lean_protovalidate_generate = rule(
     implementation = _lean_protovalidate_generate_impl,
     doc = "Generates Lean refinement modules from protovalidate CEL annotations.",
+    provides = [LeanGeneratedSourceInfo, _LeanProtovalidateGenInfo],
     attrs = {
         "proto": attr.label(
             doc = "The proto_library target to generate refinements for.",
