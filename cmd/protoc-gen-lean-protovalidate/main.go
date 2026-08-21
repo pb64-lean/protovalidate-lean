@@ -6,6 +6,7 @@
 //
 //	lean4_prefix=<Prefix>  module prefix for the generated valid modules
 //	base_prefix=<Prefix>   module prefix protoc-gen-lean4 used for the same protos
+//	grpc=true              emit pb64.authz.v1 method-policy service companions
 //
 // Example:
 //
@@ -61,6 +62,7 @@ func run() error {
 	var flags flag.FlagSet
 	prefix := flags.String("lean4_prefix", "", "Lean module prefix for generated valid modules")
 	basePrefix := flags.String("base_prefix", "", "Lean module prefix of the protoc-gen-lean4 base modules")
+	generateGRPC := flags.Bool("grpc", false, "generate method-authorized gRPC service companions")
 	depModulesSpec := flags.String("dep_modules", "",
 		"cross-target deps as path@BasePrefix@ValidPrefix entries joined with ';'")
 	gen, err := protogen.Options{ParamFunc: flags.Set}.New(req)
@@ -87,9 +89,10 @@ func run() error {
 			}
 		}
 		return leanvalidate.Generate(gen, leanvalidate.Config{
-			Prefix:     *prefix,
-			BasePrefix: *basePrefix,
-			DepModules: depModules,
+			Prefix:       *prefix,
+			BasePrefix:   *basePrefix,
+			DepModules:   depModules,
+			GenerateGRPC: *generateGRPC,
 		})
 	}()
 	if genErr != nil {

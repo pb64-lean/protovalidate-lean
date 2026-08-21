@@ -34,6 +34,19 @@ lean_library(
     strip_module_prefix = "lean",
 )
 
+# gRPC status mapping used by generated method-authorization companions.
+# Kept separate from the message-only runtime so ordinary refinement targets
+# do not acquire a gRPC dependency.
+lean_library(
+    name = "protovalidate_authz_runtime",
+    srcs = ["Protovalidate/Authz.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_runtime",
+        "@rules_lean_grpc//:grpc_lean",
+    ],
+)
+
 # Recognizer laws for Cel.Format: properties that hold for every input, as
 # opposed to the conformance battery's finitely many labelled points. Not part
 # of the runtime library — nothing generated depends on them.

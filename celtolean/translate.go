@@ -62,6 +62,13 @@ type Options struct {
 	// other use of `this`.
 	ThisFields map[string]ThisField
 
+	// PathFields supplies exact value-or-default and presence renderings for
+	// deeper `this`-rooted select paths. It extends ThisFields beyond the
+	// synthetic first hop; method-policy codegen uses it for paths such as
+	// `this.request.optional_id` and oneof members, whose protobuf CEL value is
+	// not the raw Option/sum field stored by the Lean base message.
+	PathFields map[string]ThisField
+
 	// PathAttrs supplies proto-descriptor knowledge for value paths rooted
 	// at `this` (dotted CEL paths, "" denoting `this` itself), letting the
 	// otherwise type-free translation handle constructs whose Lean rendering
@@ -168,6 +175,7 @@ func Translate(cel string, opts Options) (*Result, error) {
 		varName:    varName,
 		varRoot:    strings.SplitN(varName, ".", 2)[0],
 		thisFields: opts.ThisFields,
+		pathFields: opts.PathFields,
 		pathAttrs:  opts.PathAttrs,
 		used:       used,
 		bound:      map[string][]binding{},
@@ -260,6 +268,7 @@ type translator struct {
 	varName    string
 	varRoot    string               // first component of varName (capture avoidance)
 	thisFields map[string]ThisField // non-nil: message/struct-field mode
+	pathFields map[string]ThisField // exact deeper-path CEL value/presence views
 	pathAttrs  map[string]PathAttr  // proto typing knowledge for `this` paths
 	used       map[string]bool      // identifiers occurring in the expression
 	// bound maps a CEL comprehension variable in scope to the Lean name it is
@@ -529,6 +538,13 @@ func (t *translator) selectExpr(sel ast.SelectExpr, deeper bool) (piece, error) 
 		}
 		p := t.guardedIndex(op, leanString(sel.FieldName()))
 		return t.applyPathAttr(p, ownPath, onPath), nil
+	}
+	if mapped, ok := t.pathFields[ownPath]; onPath && ok {
+		if mapped.Text == "" {
+			return piece{}, fmt.Errorf("path this.%s has no direct Lean value view", ownPath)
+		}
+		p := piece{text: mapped.Text, prec: precAtom, kind: kTerm}
+		return t.applyPathAttr(p, ownPath, true), nil
 	}
 
 	var p piece

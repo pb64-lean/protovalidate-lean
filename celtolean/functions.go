@@ -31,6 +31,18 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 			return piece{}, fmt.Errorf("has() requires a field selection argument")
 		}
 		sel := args[0].AsSelect()
+		if path, onPath := t.pathOf(args[0]); onPath {
+			if ref, ok := t.pathFields[path]; ok {
+				if ref.Has == "" {
+					return piece{}, fmt.Errorf("has(this.%s) is not supported for this field", path)
+				}
+				text := ref.Has
+				if strings.ContainsRune(text, ' ') {
+					text = "(" + text + ")"
+				}
+				return piece{text: text, prec: precAtom, kind: kBool}, nil
+			}
+		}
 		if t.thisFields != nil && sel.Operand().Kind() == ast.IdentKind && sel.Operand().AsIdent() == "this" {
 			// Message-field mode: the caller supplied the field's exact
 			// presence semantics (Option, non-default, non-empty, oneof case).

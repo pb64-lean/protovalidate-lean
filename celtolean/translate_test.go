@@ -192,6 +192,19 @@ func TestVarCollision(t *testing.T) {
 	}
 }
 
+func TestFreeIdentsExcludesThisAndComprehensionBinders(t *testing.T) {
+	got, err := FreeIdents(`this.roles.exists(role, role == wanted) && now == now`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["this"] || got["role"] {
+		t.Fatalf("bound identifiers leaked into free set: %v", got)
+	}
+	if !got["wanted"] || !got["now"] || len(got) != 2 {
+		t.Fatalf("free identifiers = %v, want wanted and now", got)
+	}
+}
+
 // A dotted Var is a fixed projection: `this` substitutes verbatim, and
 // comprehension variables that would capture its root get renamed.
 func TestDottedVar(t *testing.T) {
@@ -252,6 +265,41 @@ func TestThisFieldsMode(t *testing.T) {
 	}
 	if _, err := Translate(`size(this) > 0`, Options{ThisFields: fields}); err == nil {
 		t.Error("expected error for bare `this` in message-field mode")
+	}
+}
+
+func TestPathFieldsOverrideNestedValueAndPresenceViews(t *testing.T) {
+	got, err := Translate(
+		`this.request.optional_id == 7u && has(this.request.email_to) && this.request.email_to.endsWith('@example.com')`,
+		Options{
+			ThisFields: map[string]ThisField{"request": {Text: "request"}},
+			PathFields: map[string]ThisField{
+				"request.optional_id": {Text: "(request.optional_id.getD 0)", Has: "request.optional_id.isSome"},
+				"request.email_to": {
+					Text: `(match request.contact with | some (.email_to value) => value | _ => "")`,
+					Has:  "request.contact.any (· matches .email_to _)",
+				},
+			},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `(request.optional_id.getD 0) = 7 ∧ (request.contact.any (· matches .email_to _)) ∧ (match request.contact with | some (.email_to value) => value | _ => "").endsWith "@example.com"`
+	if got.Lean != want {
+		t.Fatalf("got %s\nwant %s", got.Lean, want)
+	}
+}
+
+func TestSelectUsesDistinguishesContainerPresenceFromValue(t *testing.T) {
+	uses, err := SelectUses(`this.request.items.all(i, has(i.optional_a) && i.optional_b == 1u)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := uses[`request.items[].optional_a`]; !got.Presence || got.Value {
+		t.Fatalf("optional_a use = %+v, want presence-only", got)
+	}
+	if got := uses[`request.items[].optional_b`]; !got.Value || got.Presence {
+		t.Fatalf("optional_b use = %+v, want value-only", got)
 	}
 }
 

@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package pb64.authz.v1;
+
+import "google/protobuf/descriptor.proto";
+// Re-export the Principal descriptor: method-policy codegen type-checks the
+// synthetic `this.principal` path even though Principal is not on the wire.
+import public "pb64/authz/v1/principal.proto";
+
+option go_package =
+    "github.com/petersonbill64/protovalidate-lean/gen/pb64/authz/v1;authzv1";
+
+// One authorization proposition evaluated over the synthetic CEL value
+// `{ principal, request }`. The principal is injected by the server-side
+// authenticator; request is the decoded and protovalidate-validated RPC input.
+message CelConstraint {
+  string id = 1;
+  string message = 2;
+  string expression = 3;
+}
+
+// Method-level authorization. Presence of this option makes the method
+// protected; require_authenticated is explicit to make accidental omissions
+// fail during code generation instead of silently publishing a method.
+message MethodAuthorization {
+  bool require_authenticated = 1;
+  repeated CelConstraint cel = 2;
+}
+
+extend google.protobuf.MethodOptions {
+  MethodAuthorization method = 51000;
+}

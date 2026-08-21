@@ -1,0 +1,14 @@
+sh_binary(
+    name = "regenerate_authz_go",
+    srcs = ["regenerate_authz_go.sh"],
+    data = [
+        "@org_golang_google_protobuf//cmd/protoc-gen-go",
+        "@protobuf//:descriptor_proto",
+        "@protobuf//:duration_proto",
+        "@protobuf//:field_mask_proto",
+        "@protobuf//:protoc",
+        "@protobuf//:timestamp_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+    visibility = ["//visibility:public"],
+)

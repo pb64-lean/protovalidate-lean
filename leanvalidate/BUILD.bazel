@@ -3,15 +3,18 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "leanvalidate",
     srcs = [
+        "authz.go",
         "emit.go",
         "generator.go",
         "pathattrs.go",
+        "service.go",
         "standard.go",
     ],
     importpath = "github.com/petersonbill64/protovalidate-lean/leanvalidate",
     visibility = ["//visibility:public"],
     deps = [
         "//celtolean",
+        "//gen/pb64/authz/v1:authz",
         "@build_buf_gen_go_bufbuild_protovalidate_protocolbuffers_go//buf/validate",
         "@org_golang_google_protobuf//compiler/protogen",
         "@org_golang_google_protobuf//proto",
@@ -24,6 +27,17 @@ go_library(
 
 go_test(
     name = "leanvalidate_test",
-    srcs = ["emit_test.go"],
+    srcs = [
+        "authz_test.go",
+        "emit_test.go",
+    ],
     embed = [":leanvalidate"],
+    deps = [
+        "//gen/pb64/authz/v1:authz",
+        "@build_buf_gen_go_bufbuild_protovalidate_protocolbuffers_go//buf/validate",
+        "@org_golang_google_protobuf//compiler/protogen",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//types/descriptorpb",
+        "@org_golang_google_protobuf//types/pluginpb",
+    ],
 )

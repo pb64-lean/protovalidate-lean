@@ -1,0 +1,56 @@
+"""Shared method-authorization schema and generated bindings."""
+
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_lean_grpc//:defs.bzl", "lean_proto_library")
+load("//protovalidate:defs.bzl", "lean_protovalidate_library")
+
+package(default_visibility = ["//visibility:public"])
+
+proto_library(
+    name = "principal_proto",
+    srcs = ["principal.proto"],
+    strip_import_prefix = "/proto",
+    deps = [
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+proto_library(
+    name = "annotations_proto",
+    srcs = ["annotations.proto"],
+    strip_import_prefix = "/proto",
+    exports = [":principal_proto"],
+    deps = [
+        ":principal_proto",
+        "@protobuf//:descriptor_proto",
+    ],
+)
+
+# Preserve the public dependency label while using the checked-in bindings.
+# This avoids two Bazel targets declaring the same Go import path and also
+# keeps ordinary non-Bazel Go tooling bootstrappable from a source checkout.
+alias(
+    name = "authz_go_proto",
+    actual = "//gen/pb64/authz/v1:authz",
+)
+
+lean_proto_library(
+    name = "principal_lean",
+    module_prefix = "Pb64Authz",
+    proto = ":principal_proto",
+)
+
+lean_proto_library(
+    name = "annotations_lean",
+    module_prefix = "Pb64Authz",
+    proto = ":annotations_proto",
+    proto_deps = [":principal_lean"],
+)
+
+lean_protovalidate_library(
+    name = "principal_valid",
+    base_module_prefix = "Pb64Authz",
+    lean_proto = ":principal_lean",
+    module_prefix = "Pb64AuthzValid",
+    proto = ":principal_proto",
+)

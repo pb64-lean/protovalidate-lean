@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package authz.example.v1;
+
+import "buf/validate/validate.proto";
+import "pb64/authz/v1/annotations.proto";
+
+message CreateRequest {
+  uint64 user_id = 1 [(buf.validate.field).uint64.gt = 0];
+  string name = 2 [(buf.validate.field).string.min_len = 1];
+  optional uint64 delegation_id = 3;
+  optional string note = 4;
+  oneof contact {
+    string email = 5;
+    string phone = 6;
+  }
+  map<string, string> labels = 7;
+  repeated LineItem items = 8;
+}
+
+message LineItem {
+  uint64 quantity = 1;
+  optional string note = 2;
+}
+
+message LookupRequest {
+  uint64 id = 1 [(buf.validate.field).uint64.gt = 0];
+}
+
+message EmptyRequest {}
+
+message Reply {
+  string value = 1;
+}
+
+service ExampleService {
+  rpc Create(CreateRequest) returns (Reply) {
+    option (pb64.authz.v1.method) = {
+      require_authenticated: true
+      cel: {
+        id: "authz.create.self"
+        message: "a principal may create only for itself"
+        expression: "this.principal.id == this.request.user_id"
+      }
+      cel: {
+        id: "authz.create.editor"
+        message: "create requires editor or admin"
+        expression: "'editor' in this.principal.roles || 'admin' in this.principal.roles"
+      }
+      cel: {
+        id: "authz.create.delegation"
+        message: "an explicit delegation must identify the principal"
+        expression: "!has(this.request.delegation_id) || this.request.delegation_id == this.principal.id"
+      }
+      cel: {
+        id: "authz.create.note"
+        message: "an explicit note must remain short"
+        expression: "!has(this.request.note) || this.request.note.size() <= 64"
+      }
+      cel: {
+        id: "authz.create.email"
+        message: "an explicit email contact must use the example domain"
+        expression: "!has(this.request.email) || this.request.email.endsWith('@example.com')"
+      }
+      cel: {
+        id: "authz.create.environment"
+        message: "an explicit environment label must select production"
+        expression: "!has(this.request.labels.env) || this.request.labels.env == 'production'"
+      }
+      cel: {
+        id: "authz.create.items"
+        message: "line quantities are positive and notes are absent"
+        expression: "this.request.items.all(i, i.quantity > 0 && !has(i.note))"
+      }
+    };
+  }
+
+  rpc Lookup(LookupRequest) returns (Reply) {
+    option (pb64.authz.v1.method) = {require_authenticated: true};
+  }
+
+  rpc Watch(LookupRequest) returns (stream Reply) {
+    option (pb64.authz.v1.method) = {require_authenticated: true};
+  }
+
+  // Annotation absence is intentionally public.
+  rpc Ping(EmptyRequest) returns (Reply);
+
+  // Unannotated inbound streams remain available; each message is validated
+  // lazily as the handler consumes it.
+  rpc PublicUpload(stream LookupRequest) returns (Reply);
+}

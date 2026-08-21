@@ -47,6 +47,11 @@ type Config struct {
 	// lean_protovalidate_library targets to their module prefixes, enabling
 	// cross-target validated references.
 	DepModules map[string]DepModule
+	// GenerateGRPC enables method-level pb64.authz.v1 authorization and the
+	// parallel proof-carrying service API. The Bazel
+	// lean_protovalidate_grpc_library macro sets it; the message-only macro
+	// rejects annotated methods with an actionable diagnostic.
+	GenerateGRPC bool
 }
 
 // DepModule is the module-prefix pair of a cross-target dependency.
@@ -72,8 +77,14 @@ func Generate(gen *protogen.Plugin, cfg Config) error {
 	}
 
 	msgs := map[protoreflect.FullName]*msgInfo{}
+	allMessages := map[protoreflect.FullName]*protogen.Message{}
 	var files []*protogen.File
 	for _, f := range gen.Files {
+		for _, m := range f.Messages {
+			walkMessages(m, func(m *protogen.Message) {
+				allMessages[m.Desc.FullName()] = m
+			})
+		}
 		if !covered[f.Desc.Path()] {
 			continue
 		}
@@ -103,8 +114,9 @@ func Generate(gen *protogen.Plugin, cfg Config) error {
 		return err
 	}
 
+	principal := allMessages[protoreflect.FullName(principalFullName)]
 	for _, f := range files {
-		if err := generateFile(gen, f, cfg, msgs, targets, covered); err != nil {
+		if err := generateFile(gen, f, cfg, msgs, targets, covered, principal); err != nil {
 			return fmt.Errorf("%s: %w", f.Desc.Path(), err)
 		}
 	}

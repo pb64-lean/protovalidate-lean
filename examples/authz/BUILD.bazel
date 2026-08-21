@@ -1,0 +1,93 @@
+"""Compiling vertical slice for method-level authorization generation."""
+
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_test")
+load("@rules_lean_grpc//:defs.bzl", "lean_proto_library")
+load("//protovalidate:defs.bzl", "lean_protovalidate_grpc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+proto_library(
+    name = "service_proto",
+    srcs = ["service.proto"],
+    deps = [
+        "//proto/pb64/authz/v1:annotations_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_proto_library(
+    name = "service_lean",
+    module_prefix = "AuthzExampleLean",
+    proto = ":service_proto",
+)
+
+lean_protovalidate_grpc_library(
+    name = "service_valid",
+    base_module_prefix = "AuthzExampleLean",
+    lean_proto = ":service_lean",
+    module_prefix = "AuthzExampleValid",
+    proto = ":service_proto",
+)
+
+lean_test(
+    name = "authorized_service_test",
+    srcs = ["AuthorizedServiceTest.lean"],
+    deps = [":service_valid"],
+)
+
+lean_assurance_test(
+    name = "authorized_service_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [
+        "@rules_lean_grpc+//native:lean_runtime_headers",
+        "@rules_lean_grpc+//native:posix_ffi",
+        "@rules_lean_grpc+//Zlib:lean_runtime_headers",
+        "@rules_lean_grpc+//Zlib:zlib_shim",
+        "@tls13-lean++_repo_rules+hacl//:hacl",
+        "@tls13-lean+//HaclStar:hacl_shim",
+        "@tls13-lean+//HaclStar:lean_runtime_headers",
+        "@zlib+//:z",
+    ],
+    expected_opaque_constants = [],
+    expected_partial_definitions = [],
+    expected_unsafe_constants = [],
+    module_prefixes = ["AuthzExampleValid"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "authz.example.v1.Valid.ExampleService.CreateValidatePolicy_complete": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.CreateRequest}, authz.«example».v1.Valid.ExampleService.CreatePolicy principal request → (authz.«example».v1.Valid.ExampleService.CreateValidatePolicy principal request).isOk",
+        "authz.example.v1.Valid.ExampleService.CreateValidatePolicy_sound": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.CreateRequest} {evidence : Protovalidate.Authz.Evidence (authz.«example».v1.Valid.ExampleService.CreatePolicy principal request)}, authz.«example».v1.Valid.ExampleService.CreateValidatePolicy principal request = Except.ok evidence → authz.«example».v1.Valid.ExampleService.CreatePolicy principal request",
+        "authz.example.v1.Valid.ExampleService.LookupValidatePolicy_complete": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest}, authz.«example».v1.Valid.ExampleService.LookupPolicy principal request → (authz.«example».v1.Valid.ExampleService.LookupValidatePolicy principal request).isOk",
+        "authz.example.v1.Valid.ExampleService.LookupValidatePolicy_sound": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest} {evidence : Protovalidate.Authz.Evidence (authz.«example».v1.Valid.ExampleService.LookupPolicy principal request)}, authz.«example».v1.Valid.ExampleService.LookupValidatePolicy principal request = Except.ok evidence → authz.«example».v1.Valid.ExampleService.LookupPolicy principal request",
+        "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_complete": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest}, authz.«example».v1.Valid.ExampleService.WatchPolicy principal request → (authz.«example».v1.Valid.ExampleService.WatchValidatePolicy principal request).isOk",
+        "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_sound": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest} {evidence : Protovalidate.Authz.Evidence (authz.«example».v1.Valid.ExampleService.WatchPolicy principal request)}, authz.«example».v1.Valid.ExampleService.WatchValidatePolicy principal request = Except.ok evidence → authz.«example».v1.Valid.ExampleService.WatchPolicy principal request",
+    },
+    principal_theorems = [
+        "authz.example.v1.Valid.ExampleService.CreateValidatePolicy_sound",
+        "authz.example.v1.Valid.ExampleService.CreateValidatePolicy_complete",
+        "authz.example.v1.Valid.ExampleService.LookupValidatePolicy_sound",
+        "authz.example.v1.Valid.ExampleService.LookupValidatePolicy_complete",
+        "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_sound",
+        "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_complete",
+    ],
+    unaudited_module_prefixes = [
+        "AuthzExampleLean",
+        "Binary",
+        "Grpc",
+        "HaclStar",
+        "Pb64Authz",
+        "Pb64AuthzValid",
+        "Protobuf",
+        "Protovalidate",
+        "TLS13",
+        "Tls",
+        "Zlib",
+    ],
+    deps = [":service_valid"],
+)

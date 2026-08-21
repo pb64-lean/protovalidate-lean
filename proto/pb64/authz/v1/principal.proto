@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package pb64.authz.v1;
+
+import "buf/validate/validate.proto";
+
+option go_package =
+    "github.com/petersonbill64/protovalidate-lean/gen/pb64/authz/v1;authzv1";
+
+// Principal is the authenticated identity supplied by the server-side
+// authenticator. It is never part of an RPC request's wire message.
+//
+// Role names are deliberately flat and application-defined. Authorization
+// policies must spell out implications such as editor-or-admin rather than
+// relying on an ordinal role hierarchy hidden in this common type.
+message Principal {
+  uint64 id = 1 [(buf.validate.field).uint64.gt = 0];
+
+  repeated string roles = 2 [(buf.validate.field).repeated = {
+    unique: true
+    items: {
+      string: {
+        min_len: 1
+        max_len: 128
+      }
+    }
+  }];
+}

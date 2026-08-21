@@ -145,8 +145,13 @@ type fileGen struct {
 	regexes map[string]bool
 }
 
-func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[protoreflect.FullName]*msgInfo, targets, covered map[string]bool) error {
+func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[protoreflect.FullName]*msgInfo,
+	targets, covered map[string]bool, principal *protogen.Message) error {
 	fg := &fileGen{cfg: cfg, msgs: msgs, targets: targets, covered: covered, notes: map[string]bool{}, regexes: map[string]bool{}}
+	services, err := planAuthorizedServices(f, cfg, msgs, covered, principal)
+	if err != nil {
+		return err
+	}
 
 	// Messages of this file needing a validated variant, topologically sorted
 	// so embedded validated types are declared before their containers.
@@ -180,7 +185,7 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 	out.P("-- Source: ", f.Desc.Path())
 	out.P("module")
 	out.P()
-	if len(order) == 0 {
+	if len(order) == 0 && len(services) == 0 {
 		out.P("-- No messages with protovalidate rules.")
 		return nil
 	}
@@ -191,9 +196,17 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 			return fmt.Errorf("message %s: %w", mi.msg.Desc.FullName(), err)
 		}
 	}
+	if err := fg.emitAuthorizedServices(body, services, principal); err != nil {
+		return err
+	}
 
 	out.P("public import Protovalidate.Cel")
 	out.P("public import Protovalidate.Runtime")
+	if len(services) > 0 {
+		out.P("public import Protovalidate.Authz")
+		out.P("public import ", principalBaseModule)
+		out.P("public import ", principalValidModule)
+	}
 	if len(fg.regexes) > 0 {
 		// #guard evaluates Cel.Regex.accepts at elaboration time, which needs
 		// the implementation meta-imported under the module system.

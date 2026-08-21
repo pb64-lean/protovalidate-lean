@@ -70,6 +70,99 @@ base types. For every message with protovalidate rules it emits, in a parallel
 - **`decodeValid : ByteArray → Except String Valid`**, composing the base
   wire decoder with validation.
 
+## Authenticated gRPC method policies
+
+Authorization belongs on the RPC method, not in a client-controlled request
+envelope. This repository publishes `pb64.authz.v1.Principal` (`uint64 id`,
+flat and unique `repeated string roles`) and the
+`(pb64.authz.v1.method)` MethodOptions extension. A protected method keeps its
+ordinary protobuf request type:
+
+```proto
+import "pb64/authz/v1/annotations.proto";
+
+rpc Create(CreateRequest) returns (Reply) {
+  option (pb64.authz.v1.method) = {
+    require_authenticated: true
+    cel: {
+      id: "authz.create.self"
+      expression: "this.principal.id == this.request.user_id"
+    }
+    cel: {
+      id: "authz.create.editor"
+      expression:
+        "'editor' in this.principal.roles || 'admin' in this.principal.roles"
+    }
+  };
+}
+```
+
+Use the companion macro instead of the message-only macro:
+
+```starlark
+load(
+    "@protovalidate_lean//protovalidate:defs.bzl",
+    "lean_protovalidate_grpc_library",
+)
+
+proto_library(
+    name = "api_proto",
+    srcs = ["api.proto"],
+    deps = [
+        "@protovalidate_lean//proto/pb64/authz/v1:annotations_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_protovalidate_grpc_library(
+    name = "api_valid",
+    proto = ":api_proto",
+    lean_proto = ":api_lean",
+)
+```
+
+For `service WidgetService { rpc Create(...) ... }`, generation adds a
+parallel `Valid.WidgetService` whose handler consumes
+`WidgetService.CreateCall`. That private-constructor call exposes a validated
+shared Principal, the validated request, and
+`CreatePolicy principal request`, with one named proof per CEL constraint.
+`WidgetService.register registry authenticator service` first preflights the
+complete method-name batch and returns `Except Grpc.DuplicateMethod
+Grpc.Registry`; on success it authenticates at
+`END_HEADERS`, before request DATA; then request-rule failures map to
+`INVALID_ARGUMENT` and method-policy failures to `PERMISSION_DENIED`.
+Authentication failures preserve the authenticator's status, normally
+`UNAUTHENTICATED`. Methods without the option remain public, while an option
+with no CEL entries is authentication-only.
+
+V1 method policies support unary and server-streaming methods, which have one
+inbound request to authorize. An annotation on a client-streaming or
+bidirectional method is a code-generation error rather than an implicit
+per-message or whole-stream policy. Role implication is never hidden in the
+common Principal: policies must explicitly say, for example, editor or admin.
+See `examples/authz/` for a compiling service and proof-consuming handlers.
+
+The Go descriptors for the shared Principal and method option are checked in
+under `gen/pb64/authz/v1`. This keeps `go test ./...` and editor tooling usable
+without a prior Bazel build. After changing the schemas, regenerate them with
+`bazel run //tools:regenerate_authz_go`; the script uses the pinned Bazel
+protobuf toolchain. Bazel consumes that checked-in package rather than
+compiling a duplicate generated package with the same import path.
+
+For Lake or a Lean-aware editor, materialize the generated authorization
+schema sources before building or starting the language server:
+
+```sh
+bazel build --output_groups=lean_srcs \
+  //proto/pb64/authz/v1:annotations_lean_gen \
+  //proto/pb64/authz/v1:principal_lean_gen \
+  //proto/pb64/authz/v1:principal_valid_gen
+```
+
+Lake then recompiles `Pb64AuthzGenerated`, `Pb64AuthzValidGenerated`, and
+`Protovalidate` into its own IDE build tree. Re-run the Bazel command after
+changing the authorization schemas or validation rules.
+
 ### Soundness and completeness theorems
 
 Every generated message additionally carries `M.ValidPred : Base → Prop` — a

@@ -93,6 +93,8 @@ def _lean_protovalidate_generate_impl(ctx):
         module_prefix,
         ctx.attr.base_module_prefix,
     ))
+    if ctx.attr.generate_grpc:
+        args.add("--lean-protovalidate_opt=grpc=true")
     if dep_module_entries:
         args.add("--lean-protovalidate_opt=dep_modules=" + ";".join(dep_module_entries))
     args.add_all([src.path for src in proto_sources])
@@ -159,6 +161,10 @@ _lean_protovalidate_generate = rule(
             doc = "Codegen targets of other lean_protovalidate_library targets whose protos this target imports.",
             providers = [_LeanProtovalidateGenInfo],
         ),
+        "generate_grpc": attr.bool(
+            default = False,
+            doc = "Generate proof-carrying companions for pb64.authz.v1 method options.",
+        ),
         "_protoc": attr.label(
             default = "@protobuf//:protoc",
             executable = True,
@@ -193,6 +199,7 @@ def lean_protovalidate_library(
         valid_deps = None,
         deps = None,
         visibility = None,
+        _generate_grpc = False,
         **kwargs):
     """Generates and compiles Lean refinement types for protovalidate CEL rules.
 
@@ -227,6 +234,7 @@ def lean_protovalidate_library(
         module_prefix = module_prefix or _default_module_prefix(name),
         base_module_prefix = base_module_prefix,
         deps = [_gen_label(d) for d in (valid_deps or [])],
+        generate_grpc = _generate_grpc,
         # Same visibility as the library so downstream valid_deps can read
         # this target's provider across packages.
         visibility = visibility,
@@ -245,6 +253,12 @@ def lean_protovalidate_library(
         Label("//lean:protovalidate_cel"),
         Label("//lean:protovalidate_runtime"),
     ]
+    if _generate_grpc:
+        lean_deps = lean_deps + [
+            Label("//lean:protovalidate_authz_runtime"),
+            Label("//proto/pb64/authz/v1:principal_lean"),
+            Label("//proto/pb64/authz/v1:principal_valid"),
+        ]
     if valid_deps:
         lean_deps = lean_deps + valid_deps
     if deps:
@@ -256,5 +270,34 @@ def lean_protovalidate_library(
         strip_module_prefix = native.package_name(),
         deps = lean_deps,
         visibility = visibility,
+        **kwargs
+    )
+
+def lean_protovalidate_grpc_library(
+        name,
+        proto,
+        lean_proto,
+        module_prefix = None,
+        base_module_prefix = None,
+        valid_deps = None,
+        deps = None,
+        visibility = None,
+        **kwargs):
+    """Generate message refinements plus proof-carrying authorized services.
+
+    The signature mirrors lean_protovalidate_library. Methods annotated with
+    `(pb64.authz.v1.method)` authenticate a shared validated Principal at
+    END_HEADERS and expose private-constructor Call capabilities to handlers.
+    """
+    lean_protovalidate_library(
+        name = name,
+        proto = proto,
+        lean_proto = lean_proto,
+        module_prefix = module_prefix,
+        base_module_prefix = base_module_prefix,
+        valid_deps = valid_deps,
+        deps = deps,
+        visibility = visibility,
+        _generate_grpc = True,
         **kwargs
     )
