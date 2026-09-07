@@ -31,7 +31,17 @@ local_path_override(
 )
 
 # rules_lean_grpc's own overrides only apply when it is the root module, so we
-# re-declare its local module dependencies here.
+# re-declare its dependencies here, including the HTTP/2 foundation.
+bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
+archive_override(
+    module_name = "http2-lean",
+    integrity = "sha256-JkQPBLVdgICr3ZWYejr6iDQ1aYHHYS5VEFK9IOkgGeY=",
+    strip_prefix = "http2-lean-4dfaa5686ccdc3e90251d7146496a9708d2752d1",
+    urls = [
+        "https://github.com/pb64-lean/http2-lean/archive/4dfaa5686ccdc3e90251d7146496a9708d2752d1.tar.gz",
+    ],
+)
+
 bazel_dep(name = "grpc_lean_protobuf", version = "0.1.0")
 local_path_override(
     module_name = "grpc_lean_protobuf",
