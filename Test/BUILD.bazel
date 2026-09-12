@@ -44,6 +44,19 @@ lean_test(
     deps = ["//lean:protovalidate_cel"],
 )
 
+genrule(
+    name = "semantic_corpus_lean",
+    outs = ["SemanticCorpus.lean"],
+    cmd = "$(location //cmd/semanticcorpus) > $@",
+    tools = ["//cmd/semanticcorpus"],
+)
+
+lean_test(
+    name = "semantic_corpus_test",
+    srcs = [":semantic_corpus_lean"],
+    deps = ["//lean:protovalidate_cel"],
+)
+
 # Differential battery for Protovalidate.Cel.Format: upstream protovalidate's
 # own conformance expectations for the well-known string formats, rendered as
 # `#guard`s the Lean engine re-decides while elaborating the module. Compiling

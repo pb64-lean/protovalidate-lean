@@ -44,7 +44,7 @@ float_range	Float	-	this >= 0.0 && this <= 1.0
 float_not_nan	Float	-	!this.isNan()
 float_not_inf	Float	-	!this.isInf() && !this.isInf(1)
 float_sci	Float	-	this < 1.5e3 || this > 1e-5
-float32_range	Float32	-	this >= -90.0 && this <= 90.0
+float32_range	Float32	dom=float	this >= -90.0 && this <= 90.0
 
 # -- bool ---------------------------------------------------------------------
 bool_ternary	Bool	-	this == true ? true : this == false

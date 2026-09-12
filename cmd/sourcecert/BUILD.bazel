@@ -1,0 +1,88 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_library")
+
+go_binary(
+    name = "sourcecert",
+    embed = [":sourcecert_lib"],
+    importpath = "github.com/petersonbill64/protovalidate-lean/cmd/sourcecert",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "sourcecert_lean",
+    outs = ["SourceCertificates.lean"],
+    cmd = "$(location :sourcecert) > $@",
+    tools = [":sourcecert"],
+    visibility = ["//visibility:public"],
+)
+
+lean_library(
+    name = "certificates",
+    srcs = [":sourcecert_lean"],
+    strip_module_prefix = "cmd/sourcecert",
+    deps = [
+        "//lean:protovalidate_source_collection_laws",
+        "//lean:protovalidate_source_compiler_formats",
+        "//lean:protovalidate_source_compiler_numeric",
+        "//lean:protovalidate_source_compiler_time",
+        "//lean:protovalidate_source_map_laws",
+        "//lean:protovalidate_source_map_observation",
+    ],
+)
+
+lean_assurance_test(
+    name = "certificates_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "SourceCertificates",
+        "Protovalidate.Cel",
+        "Protovalidate.Schema.Recognizers",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "certificate0": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : Int64), environment \"this\" = some (Cel.Source.reflect x) → (x > 0 ↔ Cel.Source.accepts (Cel.Source.eval native 2 environment (.call \"_>_\" none [.ident \"this\", .literal (.signed 0)])))",
+        "certificate1": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : Int64), environment \"this\" = some (Cel.Source.reflect x) → ((if Cel.addOk x 1 then x + 1 > 0 else False) ↔ Cel.Source.accepts (Cel.Source.eval native 3 environment (.call \"_>_\" none [.call \"_+_\" none [.ident \"this\", .literal (.signed 1)], .literal (.signed 0)])))",
+        "certificate2": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : Int64), environment \"this\" = some (Cel.Source.reflect x) → ((if Cel.addOk x 1 then ¬ x + 1 > 0 else False) ↔ Cel.Source.accepts (Cel.Source.eval native 4 environment (.call \"!_\" none [.call \"_>_\" none [.call \"_+_\" none [.ident \"this\", .literal (.signed 1)], .literal (.signed 0)]])))",
+        "certificate71": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : String), environment \"this\" = some (Cel.Source.reflect x) → ((Cel.containsBy (fun a b => a == b) \"key\" (Cel.toList (Std.HashMap.ofList [(\"key\", x)]))) ↔ Cel.Source.accepts (Cel.Source.eval native 3 environment (.call \"@in\" none [.literal (.string \"key\"), .map [(.literal (.string \"key\"), .ident \"this\")]])))",
+        "certificate72": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : String), environment \"this\" = some (Cel.Source.reflect x) → ((if h : ((Std.HashMap.ofList [(\"key\", x)])[\"key\"]?).isSome then ((Std.HashMap.ofList [(\"key\", x)])[\"key\"]?).get h = x else False) ↔ Cel.Source.accepts (Cel.Source.eval native 4 environment (.call \"_==_\" none [.call \"_[_]\" none [.map [(.literal (.string \"key\"), .ident \"this\")], .literal (.string \"key\")], .ident \"this\"])))",
+        "certificate75": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : String), environment \"this\" = some (Cel.Source.reflect x) → ((∀ key ∈ Std.HashMap.ofList [(\"key\", x), (\"other\", x)], if key.size < 9223372036854775808 then key.size > 0 else False) ↔ Cel.Source.accepts (Cel.Source.eval native 4 environment (.call \"all\" (some (.map [(.literal (.string \"key\"), .ident \"this\"), (.literal (.string \"other\"), .ident \"this\")])) [.ident \"key\", .call \"_>_\" none [.call \"size\" (some (.ident \"key\")) [], .literal (.signed 0)]])))",
+        "certificate83": "∀ (native : Cel.Source.Primitives.Native) [NestedDefaults native] (environment : Cel.Source.Environment) (x : NestedOuter), environment \"this\" = some (Cel.Source.reflect x) → ((((x.middle.getD default).inner.getD default).count > 0) ↔ Cel.Source.accepts (Cel.Source.eval native 5 environment (.call \"_>_\" none [.select (.select (.select (.ident \"this\") \"middle\" false) \"inner\" false) \"count\" false, .literal (.signed 0)])))",
+        "certificate84": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : Array Sample), environment \"this\" = some (Cel.Source.reflect x) → (((if h : x.size < 9223372036854775808 then x.size = 0 else False) ∨ (if h : (x[(0 : Nat)]?).isSome then ((x[(0 : Nat)]?).get h).count ≤ (1000 : Int64) else False)) ↔ Cel.Source.accepts (Cel.Source.eval native 5 environment (.call \"_||_\" none [.call \"_==_\" none [.call \"size\" (some (.ident \"this\")) [], .literal (.signed 0)], .call \"_<=_\" none [.select (.call \"_[_]\" none [.ident \"this\", .literal (.signed 0)]) \"count\" false, .literal (.signed 1000)]])))",
+    },
+    principal_theorems = [
+        "certificate0",
+        "certificate1",
+        "certificate2",
+        "certificate71",
+        "certificate72",
+        "certificate75",
+        "certificate83",
+        "certificate84",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":certificates"],
+)
+
+go_library(
+    name = "sourcecert_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/petersonbill64/protovalidate-lean/cmd/sourcecert",
+    visibility = ["//visibility:private"],
+    deps = ["//celtolean"],
+)

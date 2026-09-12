@@ -245,7 +245,7 @@ func TestAuthorizedUnaryGeneration(t *testing.T) {
 	}
 	for _, want := range []string{
 		"structure ExampleService.CreatePolicy",
-		"\"editor\" ∈ principal.toBase.roles",
+		"Cel.containsBy (fun a b => a == b) \"editor\" (Cel.toList principal.toBase.roles)",
 		"structure ExampleService.CreateCall where\n  private mk ::",
 		"Except Grpc.DuplicateMethod Grpc.Registry",
 		"ensureMethodsAvailable #[",

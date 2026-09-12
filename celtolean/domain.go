@@ -149,6 +149,10 @@ func (d *numDom) outOfRange(lit string) error {
 // precision CEL uses. Values already at CEL width and untyped fragments pass
 // through.
 func (t *translator) widen(p piece) piece {
+	if p.sizeTerm {
+		p.text = "Int64.ofNat " + p.at(precApp+1)
+		p.prec, p.dom, p.sizeTerm = precApp, domI64, false
+	}
 	d := p.dom
 	if d == nil || d.bits != 32 {
 		return p
@@ -204,6 +208,57 @@ func (t *translator) unifyWidth(l, r piece) (piece, piece) {
 		return l, t.widen(r)
 	}
 	return l, r
+}
+
+// numericFamily preserves the CEL literal's own type. In particular an integer
+// literal meeting a double must not first round to that double's precision.
+func numericFamily(p piece) string {
+	if p.num != nil {
+		switch p.num.kind {
+		case constInt:
+			return "Int64"
+		case constUint:
+			return "UInt64"
+		case constDouble:
+			return "Float"
+		}
+	}
+	if p.dom != nil {
+		if p.dom.float {
+			return "Float"
+		}
+		if p.dom.unsigned {
+			return "UInt64"
+		}
+		return "Int64"
+	}
+	return ""
+}
+
+func (t *translator) exactNumeric(p piece, family string) string {
+	p = t.widen(p)
+	text := p.at(precApp + 1)
+	if p.num != nil {
+		text = "(" + p.text + " : " + family + ")"
+	}
+	return "(Cel.Numeric.of" + family + " " + text + ")"
+}
+
+// mixedComparison is selected only when both source scalar families are known
+// and differ. The helper applies the pinned CEL mixed-type comparison rules;
+// ordinary homogeneous operations retain their native implementation.
+func (t *translator) mixedComparison(operation string, left, right piece) (piece, bool) {
+	lf, rf := numericFamily(left), numericFamily(right)
+	if lf == "" || rf == "" || lf == rf {
+		return piece{}, false
+	}
+	l, r := t.exactNumeric(left, lf), t.exactNumeric(right, rf)
+	out := piece{text: "Cel.Numeric." + operation + " " + l + " " + r,
+		prec: precApp, kind: kBool, guards: mergeGuards(left, right)}
+	if operation != "equal" {
+		out.guards = append(out.guards, t.newGuard("Cel.Numeric.orderOk "+l+" "+r))
+	}
+	return out, true
 }
 
 // arithDom is the domain of an arithmetic result: the operands' common domain

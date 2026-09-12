@@ -126,6 +126,7 @@ func Generate(gen *protogen.Plugin, cfg Config) error {
 type msgInfo struct {
 	msg        *protogen.Message
 	msgRules   []*validatepb.Rule
+	msgOneofs  []*validatepb.MessageOneofRule
 	fieldRules map[string]fieldRuleSet // by proto field name (lowered)
 	hasOwn     bool                    // has any rule of its own (fields or message level)
 	needsValid bool                    // hasOwn, or transitively contains a needsValid message field
@@ -136,7 +137,43 @@ func newMsgInfo(m *protogen.Message) (*msgInfo, error) {
 	if opts, ok := m.Desc.Options().(*descriptorpb.MessageOptions); ok && opts != nil {
 		if mr, ok := proto.GetExtension(opts, validatepb.E_Message).(*validatepb.MessageRules); ok && mr != nil {
 			mi.msgRules = withBareExpressions(mr.GetCel(), mr.GetCelExpression())
+			mi.msgOneofs = mr.GetOneof()
 		}
+	}
+	implicitOneofFields := map[string]bool{}
+	for _, rule := range mi.msgOneofs {
+		if len(rule.GetFields()) == 0 {
+			return mi, fmt.Errorf("message oneof must contain at least one field")
+		}
+		seen := map[string]bool{}
+		var present []string
+		for _, name := range rule.GetFields() {
+			if m.Desc.Fields().ByName(protoreflect.Name(name)) == nil {
+				return mi, fmt.Errorf("message oneof references unknown field %q", name)
+			}
+			if seen[name] {
+				return mi, fmt.Errorf("message oneof repeats field %q", name)
+			}
+			seen[name], implicitOneofFields[name] = true, true
+			present = append(present, "has(this."+name+")")
+		}
+		var clauses []string
+		for i := range present {
+			for j := i + 1; j < len(present); j++ {
+				clauses = append(clauses, "!("+present[i]+" && "+present[j]+")")
+			}
+		}
+		if rule.GetRequired() {
+			clauses = append(clauses, "("+strings.Join(present, " || ")+")")
+		}
+		expression := "true"
+		if len(clauses) > 0 {
+			expression = strings.Join(clauses, " && ")
+		}
+		mi.msgRules = append(mi.msgRules, validatepb.Rule_builder{
+			Id: proto.String("message.oneof"), Message: proto.String("message oneof presence constraint"),
+			Expression: proto.String(expression),
+		}.Build())
 	}
 	if len(mi.msgRules) > 0 {
 		mi.hasOwn = true
@@ -145,6 +182,13 @@ func newMsgInfo(m *protogen.Message) (*msgInfo, error) {
 		set, err := lowerFieldRules(fd)
 		if err != nil {
 			return mi, fmt.Errorf("field %s: %w", fd.Desc.Name(), err)
+		}
+		if implicitOneofFields[string(fd.Desc.Name())] && !fd.Desc.HasPresence() {
+			opts, _ := fd.Desc.Options().(*descriptorpb.FieldOptions)
+			fr, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
+			if !fr.HasIgnore() && !set.required {
+				set.ignoreZero = true
+			}
 		}
 		mi.fieldRules[string(fd.Desc.Name())] = set
 		if !set.empty() {
@@ -189,25 +233,28 @@ func walkMessages(m *protogen.Message, visit func(*protogen.Message)) {
 	}
 }
 
-// validFieldEdge reports the message whose *validated* variant another
-// message's validated variant embeds through fd:
-//
-//   - unannotated singular message fields (including oneof members, whose
-//     validated sum constructors carry the validated payload) → Valid.M;
-//   - repeated message fields → Array Valid.M, whether or not the field has
-//     its own rules (list rules are structural — size(), unique() — so they
-//     refine the array of validated elements);
-//   - map values keep base types, and singular message fields with their own
-//     rules refine the *base* message (their CEL inspects base fields).
+// fieldMessage identifies the recursively validated payload, including map
+// values rather than the synthetic map-entry descriptor.
+func fieldMessage(fd *protogen.Field) *protogen.Message {
+	if fd.Desc.IsMap() {
+		return fd.Message.Fields[1].Message
+	}
+	return fd.Message
+}
+
+// validFieldEdge reports every recursive validation dependency. The emitter
+// may carry that evidence in an embedded validated value or in a refinement
+// of a base value; field rules never suppress the child's own rules.
 func validFieldEdge(mi *msgInfo, fd *protogen.Field, msgs map[protoreflect.FullName]*msgInfo, targets map[string]bool) *msgInfo {
-	if fd.Desc.IsMap() || fd.Message == nil {
+	if set := mi.fieldRules[string(fd.Desc.Name())]; set.ignoreAlways || set.ignoreNested {
 		return nil
 	}
-	if !fd.Desc.IsList() && len(mi.fieldRules[string(fd.Desc.Name())].rules) > 0 {
+	message := fieldMessage(fd)
+	if message == nil {
 		return nil
 	}
-	dep := msgs[fd.Message.Desc.FullName()]
-	if dep == nil || !targets[fd.Message.Desc.ParentFile().Path()] {
+	dep := msgs[message.Desc.FullName()]
+	if dep == nil || !targets[message.Desc.ParentFile().Path()] {
 		return nil
 	}
 	return dep
@@ -294,6 +341,17 @@ func protoStem(path string) string {
 		base = base[i+1:]
 	}
 	return strings.TrimSuffix(base, ".proto")
+}
+
+func protoModule(prefix, path string) string {
+	stem := protoStem(path)
+	for index, char := range stem {
+		letter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char == '_'
+		if !letter && !(index > 0 && (char >= '0' && char <= '9' || char == '\'')) {
+			return prefix + ".«" + stem + "»"
+		}
+	}
+	return prefix + "." + celtolean.LeanIdent(stem)
 }
 
 // qualifyParts renders a dotted proto name as a Lean identifier path,

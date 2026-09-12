@@ -137,7 +137,10 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	case fn == "size" && len(rest) == 0:
 		// Uniform `.size` via dot notation; Protovalidate.Cel supplies
 		// String.size and List.size, core covers Array/ByteArray/HashMap.
-		return proj("size", kTerm), nil
+		p := proj("size", kTerm)
+		p.guards = append(p.guards, t.newGuard(p.at(precCmp+1)+" < 9223372036854775808"))
+		p.sizeTerm = true
+		return p, nil
 	case fn == "contains" && len(rest) == 1:
 		// String.contains is Char-based in core, so route through the
 		// Cel.Contains typeclass (substring/element/subslice per base type).
@@ -173,15 +176,32 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 
 	// -- Type conversions ----------------------------------------------------
 	case fn == "int" && len(rest) == 0:
-		return celApp("toInt", kTerm), nil
+		recv = t.widenFloat(recv)
+		p := celApp("toInt", kTerm)
+		p.guards = append(p.guards, t.newGuard("Cel.toIntOk "+recv.at(precApp+1)))
+		p.dom = domI64
+		return p, nil
 	case fn == "uint" && len(rest) == 0:
-		return celApp("toUInt", kTerm), nil
+		recv = t.widenFloat(recv)
+		p := celApp("toUInt", kTerm)
+		p.guards = append(p.guards, t.newGuard("Cel.toUIntOk "+recv.at(precApp+1)))
+		p.dom = domU64
+		return p, nil
 	case fn == "double" && len(rest) == 0:
-		return celApp("toDouble", kTerm), nil
+		p := celApp("toDouble", kTerm)
+		p.dom = domF64
+		return p, nil
 	case fn == "bool" && len(rest) == 0:
-		return celApp("toBool", kBool), nil
+		recv = t.boolify(recv)
+		p := celApp("toBool", kBool)
+		p.guards = append(p.guards, t.newGuard("Cel.toBoolOk "+recv.at(precApp+1)))
+		return p, nil
 	case fn == "string" && len(rest) == 0:
-		return piece{text: "toString " + recv.at(precApp+1), prec: precApp, kind: kTerm, guards: recv.guards, noArithErr: true}, nil
+		recv = t.boolify(recv)
+		p := celApp("toString", kTerm)
+		p.guards = append(p.guards, t.newGuard("Cel.toStringOk "+recv.at(precApp+1)))
+		p.noArithErr = true
+		return p, nil
 	case fn == "bytes" && len(rest) == 0:
 		return proj("toUTF8", kTerm), nil
 	case fn == "dyn" && len(rest) == 0:
@@ -192,24 +212,30 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 		if lit, ok := stringLiteral(recvExpr); ok {
 			return foldTimestamp(lit)
 		}
-		t.warn("non-literal timestamp() argument: Cel.timestamp parses at evaluation time (invalid strings map to the zero timestamp)")
 		p := celApp("timestamp", kTerm)
-		p.noArithErr = true // the time model's arithmetic is total
+		p.guards = append(p.guards, t.newGuard("Cel.timestampOk "+recv.at(precApp+1)))
 		return p, nil
 	case fn == "duration" && len(rest) == 0:
 		if lit, ok := stringLiteral(recvExpr); ok {
 			return foldDuration(lit)
 		}
-		t.warn("non-literal duration() argument: Cel.duration parses at evaluation time (invalid strings map to the zero duration)")
 		p := celApp("duration", kTerm)
-		p.noArithErr = true
+		p.guards = append(p.guards, t.newGuard("Cel.durationOk "+recv.at(precApp+1)))
 		return p, nil
 
 	// -- protovalidate extensions ---------------------------------------------
 	case fn == "unique" && len(rest) == 0:
-		// Pairwise distinctness is a Prop in Lean; Protovalidate.Cel defines
-		// Array.Nodup (with a Decidable instance) mirroring core List.Nodup.
-		return proj("Nodup", kProp), nil
+		left, right := "a", "b"
+		if path, known := t.pathOf(recvExpr); known {
+			switch t.pathAttrs[IterElem(path)] {
+			case PathEnumInt:
+				left, right = "a.toInt32", "b.toInt32"
+			case PathFloat:
+				left, right = "a.toFloat", "b.toFloat"
+			}
+		}
+		return piece{text: "Cel.uniqueBy (fun a b => " + left + " == " + right + ") (Cel.toList " + recv.at(precApp+1) + ")",
+			prec: precApp, kind: kProp, guards: allGuards()}, nil
 	case fn == "isNan" && len(rest) == 0:
 		return proj("isNaN", kBool), nil
 	case fn == "isInf" && len(rest) == 0:
@@ -267,8 +293,11 @@ func foldTimestamp(lit string) (piece, error) {
 	if err != nil {
 		return piece{}, fmt.Errorf("invalid timestamp literal %q: %w", lit, err)
 	}
+	if ts.Unix() < -62135596800 || ts.Unix() > 253402300799 {
+		return piece{}, fmt.Errorf("timestamp literal %q is outside the CEL range", lit)
+	}
 	text := "Cel.Timestamp.mk " + leanIntArg(ts.Unix()) + " " + leanIntArg(int64(ts.Nanosecond()))
-	return piece{text: text, prec: precApp, kind: kTerm, noArithErr: true}, nil
+	return piece{text: text, prec: precApp, kind: kTerm}, nil
 }
 
 func foldDuration(lit string) (piece, error) {
@@ -280,7 +309,7 @@ func foldDuration(lit string) (piece, error) {
 	secs := int64(d / time.Second)
 	nanos := int64(d % time.Second)
 	text := "Cel.Duration.mk " + leanIntArg(secs) + " " + leanIntArg(nanos)
-	return piece{text: text, prec: precApp, kind: kTerm, noArithErr: true}, nil
+	return piece{text: text, prec: precApp, kind: kTerm}, nil
 }
 
 func (t *translator) unsupported(fn string) error {
@@ -349,10 +378,9 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 	// side-conditions hoist to one quantified definedness guard over the
 	// receiver: CEL's non-absorbing comprehensions (map/filter/exists_one)
 	// error when any element's body errors, so demanding every element's
-	// side-conditions matches error ⇒ fail (conservative only for the
-	// filtered map form, where CEL skips transforms of filtered-out
-	// elements).
-	hoistBodyGuards := func(p piece) (piece, []guard, error) {
+	// side-conditions matches error ⇒ fail. A filtered map checks transform
+	// definedness only for selected elements.
+	hoistBodyGuardsWhen := func(p piece, selected *piece) (piece, []guard, error) {
 		if len(p.guards) == 0 {
 			return p, nil, nil
 		}
@@ -365,8 +393,15 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			conds = append(conds, g.cond)
 		}
 		p.guards = nil
-		hoisted := t.newGuard("(∀ " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + strings.Join(conds, " ∧ ") + ")")
+		condition := strings.Join(conds, " ∧ ")
+		if selected != nil {
+			condition = t.liftProp(*selected).at(precArrow+1) + " → " + condition
+		}
+		hoisted := t.newGuard("(∀ " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + condition + ")")
 		return p, []guard{hoisted}, nil
+	}
+	hoistBodyGuards := func(p piece) (piece, []guard, error) {
+		return hoistBodyGuardsWhen(p, nil)
 	}
 	lambda := func(p piece) string { return "(fun " + leanIdent(emitted) + " => " + p.text + ")" }
 
@@ -376,26 +411,26 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 		if err != nil {
 			return piece{}, err
 		}
-		// Per-element error semantics: discharging the body's guards inside
-		// the binder matches CEL exactly (an element whose body errors makes
-		// all() unsatisfied / cannot witness exists()). Under a negation
-		// that placement would be unsound; hoist what can be hoisted and
-		// reject the rest.
-		p = t.closeGuardsPositive(p)
-		p, hoisted, err := hoistBodyGuards(p)
-		if err != nil {
-			return piece{}, fmt.Errorf("%v (the %s occurs under a negation)", err, fn)
-		}
+		p = t.closeGuards(p)
 		q := "∀"
+		dual := "∃"
 		if fn == "exists" {
 			q = "∃"
+			dual = "∀"
 		}
-		return piece{
+		out := piece{
 			text:   q + " " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + p.text,
 			prec:   precLow,
 			kind:   kProp,
-			guards: append(append([]guard{}, recv.guards...), hoisted...),
-		}, nil
+			guards: recv.guards,
+		}
+		if p.falsehood != nil {
+			out.falsehood = &piece{
+				text: dual + " " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + t.falseBranch(p).text,
+				prec: precLow, kind: kProp,
+			}
+		}
+		return out, nil
 	case "exists_one", "existsOne":
 		p, err := body(args[1], t.boolify)
 		if err != nil {
@@ -441,7 +476,7 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			if err != nil {
 				return piece{}, err
 			}
-			mapped, hoistedM, err := hoistBodyGuards(mapped)
+			mapped, hoistedM, err := hoistBodyGuardsWhen(mapped, &pred)
 			if err != nil {
 				return piece{}, err
 			}

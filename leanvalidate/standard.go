@@ -44,6 +44,11 @@ type loweredRule struct {
 // fieldRuleSet is everything protovalidate says about one field.
 type fieldRuleSet struct {
 	rules []loweredRule
+	// ignoreAlways suppresses both this field's rules and recursive message
+	// validation, even when an embedded message has rules of its own.
+	ignoreAlways bool
+	// ignoreNested records IGNORE_ALWAYS on repeated.items/map.values.
+	ignoreNested bool
 	// required: explicit-presence fields are unwrapped (Option removed);
 	// implicit-presence fields gain a non-zero rule.
 	required bool
@@ -74,6 +79,15 @@ func celRule(id, message, cel string) (loweredRule, error) {
 	return loweredRule{id: id, message: message, cel: cel, idents: idents}, nil
 }
 
+func nestedValidationRule(message *msgInfo) loweredRule {
+	return loweredRule{
+		id: "message", message: "embedded message must satisfy its rules",
+		direct: func(_ *fileGen, subject string) (string, int, error) {
+			return validQualified(message.msg) + ".ValidPred " + subject, 90, nil
+		},
+	}
+}
+
 func mustCelRules(out *[]loweredRule, errp *error, id, message, cel string) {
 	if *errp != nil {
 		return
@@ -98,15 +112,28 @@ func lowerFieldRules(fd *protogen.Field) (fieldRuleSet, error) {
 		return fieldRuleSet{}, nil
 	}
 	if fr.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
-		return fieldRuleSet{}, nil
+		return fieldRuleSet{ignoreAlways: true}, nil
+	}
+	if fr.GetIgnore() != validatepb.Ignore_IGNORE_UNSPECIFIED && fr.GetIgnore() != validatepb.Ignore_IGNORE_IF_ZERO_VALUE {
+		return fieldRuleSet{}, fmt.Errorf("unsupported ignore mode %d", fr.GetIgnore())
 	}
 	set := fieldRuleSet{
 		required:   fr.GetRequired(),
-		ignoreZero: fr.GetIgnore() == validatepb.Ignore_IGNORE_IF_ZERO_VALUE,
+		ignoreZero: fr.GetIgnore() == validatepb.Ignore_IGNORE_IF_ZERO_VALUE && !fd.Desc.HasPresence() && !fr.GetRequired(),
+		ignoreNested: fr.GetRepeated().GetItems().GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS ||
+			fr.GetMap().GetValues().GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS,
 	}
 	std, err := lowerStandard(fd, fr)
 	if err != nil {
 		return set, err
+	}
+	for i := range std {
+		if std[i].cel != "" {
+			std[i].pathAttrs, err = pathAttrsForField(fd.Desc, std[i].cel)
+			if err != nil {
+				return set, fmt.Errorf("rule %q: %w", std[i].id, err)
+			}
+		}
 	}
 	set.rules = std
 	for _, r := range withBareExpressions(fr.GetCel(), fr.GetCelExpression()) {
@@ -582,8 +609,14 @@ func cmpFloat(lt, gt float64) int {
 
 func lowerIntRules(prefix string, constV int64, hasConst bool, ltK int, ltV int64,
 	gtK int, gtV int64, in, notIn []string) ([]loweredRule, error) {
+	cmp := 0
+	if ltV > gtV {
+		cmp = 1
+	} else if ltV < gtV {
+		cmp = -1
+	}
 	return lowerNumeric(prefix, intLit(constV), hasConst, ltK, intLit(ltV), gtK, intLit(gtV),
-		cmpFloat(float64(ltV), float64(gtV)), in, notIn, false)
+		cmp, in, notIn, false)
 }
 
 func lowerUintRules(prefix string, constV uint64, hasConst bool, ltK int, ltV uint64,
@@ -884,12 +917,16 @@ func lowerEnum(fd *protogen.Field, r *validatepb.EnumRules) ([]loweredRule, erro
 	if r.HasConst() {
 		c := r.GetConst()
 		direct("enum.const", "value must equal "+enumCaseText(enum, c), func(s string) (string, int) {
-			return s + " == " + enumCaseText(enum, c), 50
+			return s + ".toInt32 == " + leanInt32Arg(c), 50
 		})
 	}
 	if r.GetDefinedOnly() {
 		direct("enum.defined_only", "value must be a defined enum value", func(s string) (string, int) {
-			return "¬(" + s + " matches .«Unknown.Value» _)", 40
+			parts := make([]string, enum.Values().Len())
+			for i := range parts {
+				parts[i] = s + ".toInt32 == " + leanInt32Arg(int32(enum.Values().Get(i).Number()))
+			}
+			return strings.Join(parts, " ∨ "), 30
 		})
 	}
 	if in := r.GetIn(); len(in) > 0 {
@@ -897,7 +934,7 @@ func lowerEnum(fd *protogen.Field, r *validatepb.EnumRules) ([]loweredRule, erro
 		direct("enum.in", "value must be in the allowed list", func(s string) (string, int) {
 			parts := make([]string, len(vals))
 			for i, v := range vals {
-				parts[i] = s + " == " + enumCaseText(enum, v)
+				parts[i] = s + ".toInt32 == " + leanInt32Arg(v)
 			}
 			if len(parts) == 1 {
 				return parts[0], 50
@@ -910,7 +947,7 @@ func lowerEnum(fd *protogen.Field, r *validatepb.EnumRules) ([]loweredRule, erro
 		direct("enum.not_in", "value must not be in the disallowed list", func(s string) (string, int) {
 			parts := make([]string, len(vals))
 			for i, v := range vals {
-				parts[i] = s + " == " + enumCaseText(enum, v)
+				parts[i] = s + ".toInt32 == " + leanInt32Arg(v)
 			}
 			return "¬(" + strings.Join(parts, " ∨ ") + ")", 40
 		})
@@ -978,9 +1015,15 @@ func lowerRepeated(fd *protogen.Field, r *validatepb.RepeatedRules) ([]loweredRu
 			fmt.Sprintf("this.size() <= %d", r.GetMaxItems()))
 	}
 	if r.GetUnique() {
+		if fd.Desc.Kind() == protoreflect.MessageKind {
+			return nil, fmt.Errorf("repeated.unique supports scalar and enum elements, not messages")
+		}
 		add("repeated.unique", "list items must be unique", "this.unique()")
 	}
 	if items := r.GetItems(); items != nil {
+		if items.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
+			return out, err
+		}
 		if fd.Desc.Kind() == protoreflect.MessageKind {
 			return nil, fmt.Errorf("repeated.items rules on message elements are not supported " +
 				"(element messages validate through their own rules)")
@@ -1023,6 +1066,9 @@ func lowerMap(fd *protogen.Field, r *validatepb.MapRules) ([]loweredRule, error)
 		}
 	}
 	if values := r.GetValues(); values != nil {
+		if values.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
+			return out, err
+		}
 		if fd.Desc.MapValue().Kind() == protoreflect.MessageKind {
 			return nil, fmt.Errorf("map.values rules on message values are not supported")
 		}
@@ -1043,12 +1089,33 @@ func lowerMap(fd *protogen.Field, r *validatepb.MapRules) ([]loweredRule, error)
 // map.keys / map.values (standard scalar rules plus custom CEL over the
 // element as `this`).
 func lowerItemRules(fd *protogen.Field, elem protoreflect.FieldDescriptor, fr *validatepb.FieldRules) ([]loweredRule, error) {
+	if fr.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
+		return nil, nil
+	}
+	if fr.GetIgnore() != validatepb.Ignore_IGNORE_UNSPECIFIED && fr.GetIgnore() != validatepb.Ignore_IGNORE_IF_ZERO_VALUE {
+		return nil, fmt.Errorf("unsupported item ignore mode %d", fr.GetIgnore())
+	}
 	if fr.GetRepeated() != nil || fr.GetMap() != nil {
 		return nil, fmt.Errorf("nested container rules are not supported")
+	}
+	// Map keys/values have their own descriptors and enum declarations.
+	// Element required is redundant: every visited element is already set.
+	if fd.Desc.IsMap() {
+		for _, candidate := range fd.Message.Fields {
+			if candidate.Desc == elem {
+				fd = candidate
+				break
+			}
+		}
 	}
 	rules, err := lowerStandard(fd, fr)
 	if err != nil {
 		return nil, err
+	}
+	for i := range rules {
+		if rules[i].cel != "" {
+			rules[i].pathAttrs = pathAttrsForElement(elem)
+		}
 	}
 	for _, r := range withBareExpressions(fr.GetCel(), fr.GetCelExpression()) {
 		lr, cerr := celRule(r.GetId(), r.GetMessage(), r.GetExpression())
@@ -1057,6 +1124,14 @@ func lowerItemRules(fd *protogen.Field, elem protoreflect.FieldDescriptor, fr *v
 		}
 		lr.pathAttrs = pathAttrsForElement(elem)
 		rules = append(rules, lr)
+	}
+	if fr.GetIgnore() == validatepb.Ignore_IGNORE_IF_ZERO_VALUE && elem.Kind() != protoreflect.MessageKind && len(rules) > 0 {
+		p := &fieldPlan{f: fd, shape: shapePlain, rules: rules, ignoreZero: true}
+		return []loweredRule{{id: "ignore_zero", message: "nonzero elements must satisfy their rules",
+			direct: func(fg *fileGen, subject string) (string, int, error) {
+				text, err := fg.renderProps(p, subject)
+				return text, 30, err
+			}}}, nil
 	}
 	return rules, nil
 }

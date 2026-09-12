@@ -5,6 +5,20 @@ import (
 	"testing"
 )
 
+func TestProtoModule(t *testing.T) {
+	for path, want := range map[string]string{
+		"schema/principal.proto":          "Base.principal",
+		"schema/filename-with-dash.proto": "Base.«filename-with-dash»",
+		"schema/if.proto":                 "Base.«if»",
+		"schema/7field.proto":             "Base.«7field»",
+		"schema/nested.name.proto":        "Base.«nested.name»",
+	} {
+		if got := protoModule("Base", path); got != want {
+			t.Errorf("protoModule(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 // A field's rules are decided as one dependent-`if` chain whose hypotheses are
 // drawn from the fixed h0…h63 pool that every other generated binder is chosen
 // to dodge. A longer chain would start shadowing outer binders, so the

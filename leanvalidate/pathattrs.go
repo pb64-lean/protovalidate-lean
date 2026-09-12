@@ -31,7 +31,15 @@ func pathAttrsForMessage(msg protoreflect.MessageDescriptor, cel string) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return resolvePaths(paths, resolveNode{msg: msg})
+	attrs, err := resolvePaths(paths, resolveNode{msg: msg})
+	if err != nil {
+		return nil, err
+	}
+	if attrs == nil {
+		attrs = map[string]celtolean.PathAttr{}
+	}
+	attrs[""] = celtolean.PathMessage
+	return attrs, nil
 }
 
 // pathAttrsForAuthorization classifies paths in the synthetic method-policy
@@ -195,6 +203,28 @@ func descriptorCELPathView(message protoreflect.MessageDescriptor, rootText, pat
 		if field.IsList() || field.IsMap() {
 			return celtolean.ThisField{}, false, nil
 		}
+		if i < len(components)-1 && field.Message() != nil {
+			remaining := strings.Join(components[i+1:], ".")
+			leaf, container, err := descriptorPathLeaf(field.Message(), remaining)
+			if err != nil || container {
+				return celtolean.ThisField{}, false, err
+			}
+			selected := fmt.Sprintf("__schema_value%d", i)
+			inner, direct, err := descriptorCELPathView(field.Message(), selected, remaining)
+			if err != nil || !direct {
+				return celtolean.ThisField{}, direct, err
+			}
+			storage := text + "." + celtolean.LeanIdent(component)
+			pattern := "some " + selected
+			if oneof := field.ContainingOneof(); oneof != nil && !oneof.IsSynthetic() {
+				storage = text + "." + celtolean.LeanIdent(string(oneof.Name()))
+				pattern = "some (." + celtolean.LeanIdent(component) + " " + selected + ")"
+			}
+			return celtolean.ThisField{
+				Text: "(match " + storage + " with | " + pattern + " => " + inner.Text + " | _ => " + descriptorDefaultText(leaf) + ")",
+				Has:  "(match " + storage + " with | " + pattern + " => " + inner.Has + " | _ => false)",
+			}, true, nil
+		}
 		name := celtolean.LeanIdent(component)
 		if oneof := field.ContainingOneof(); oneof != nil && !oneof.IsSynthetic() {
 			storage := text + "." + celtolean.LeanIdent(string(oneof.Name()))
@@ -221,6 +251,50 @@ func descriptorCELPathView(message protoreflect.MessageDescriptor, rootText, pat
 	return view, true, nil
 }
 
+func descriptorCELPathFields(message protoreflect.MessageDescriptor, expression, root string, roots map[string]celtolean.ThisField) (map[string]celtolean.ThisField, error) {
+	paths, err := celtolean.SelectPaths(expression)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]celtolean.ThisField{}
+	for path := range paths {
+		parts := pathComps(path)
+		if len(parts) < 2 || strings.HasPrefix(parts[1], "[") {
+			continue
+		}
+		field := message.Fields().ByName(protoreflect.Name(parts[0]))
+		if field == nil || field.Message() == nil || field.IsMap() || field.IsList() {
+			continue
+		}
+		if first, ok := roots[parts[0]]; ok {
+			remaining := strings.Join(parts[1:], ".")
+			leaf, container, err := descriptorPathLeaf(field.Message(), remaining)
+			if err != nil || container {
+				continue
+			}
+			inner, direct, err := descriptorCELPathView(field.Message(), first.Text, remaining)
+			if err != nil {
+				return nil, err
+			}
+			if direct {
+				result[path] = celtolean.ThisField{
+					Text: "(if " + first.Has + " then " + inner.Text + " else " + descriptorDefaultText(leaf) + ")",
+					Has:  "(if " + first.Has + " then " + inner.Has + " else false)",
+				}
+			}
+		} else {
+			view, direct, err := descriptorCELPathView(message, root, path)
+			if err != nil {
+				return nil, err
+			}
+			if direct {
+				result[path] = view
+			}
+		}
+	}
+	return result, nil
+}
+
 func descriptorDefaultText(field protoreflect.FieldDescriptor) string {
 	switch field.Kind() {
 	case protoreflect.StringKind:
@@ -241,6 +315,13 @@ func descriptorDefaultText(field protoreflect.FieldDescriptor) string {
 	}
 }
 
+func descriptorFloatZero(kind protoreflect.Kind, value string) string {
+	if kind == protoreflect.FloatKind {
+		value += ".toFloat"
+	}
+	return "Cel.floatEq " + value + " (Float.ofBits 0)"
+}
+
 func descriptorHasText(field protoreflect.FieldDescriptor, value string) string {
 	switch {
 	case field.IsList() || field.IsMap():
@@ -253,11 +334,10 @@ func descriptorHasText(field protoreflect.FieldDescriptor, value string) string 
 		return value + ".size != 0"
 	case protoreflect.BoolKind:
 		return value
+	case protoreflect.FloatKind, protoreflect.DoubleKind:
+		return "!(" + descriptorFloatZero(field.Kind(), value) + ")"
 	case protoreflect.EnumKind:
-		if zero := field.Enum().Values().ByNumber(0); zero != nil {
-			return "!(" + value + " matches ." + celtolean.LeanIdent(string(zero.Name())) + ")"
-		}
-		return ""
+		return value + ".toInt32 != 0"
 	case protoreflect.MessageKind, protoreflect.GroupKind:
 		return ""
 	default:
@@ -337,7 +417,15 @@ func pathAttrsForField(fd protoreflect.FieldDescriptor, cel string) (map[string]
 		}
 		return map[string]celtolean.PathAttr{"": celtolean.PathEnumInt}, nil
 	case fd.Kind() == protoreflect.MessageKind || fd.Kind() == protoreflect.GroupKind:
-		return resolvePaths(paths, resolveNode{msg: fd.Message()})
+		attrs, err := resolvePaths(paths, resolveNode{msg: fd.Message()})
+		if err != nil {
+			return nil, err
+		}
+		if attrs == nil {
+			attrs = map[string]celtolean.PathAttr{}
+		}
+		attrs[""] = celtolean.PathMessage
+		return attrs, nil
 	default:
 		if a, ok := numericAttr[fd.Kind()]; ok {
 			return map[string]celtolean.PathAttr{"": a}, nil
@@ -354,6 +442,9 @@ func pathAttrsForElement(elem protoreflect.FieldDescriptor) map[string]celtolean
 	}
 	if elem.Kind() == protoreflect.EnumKind {
 		return map[string]celtolean.PathAttr{"": celtolean.PathEnumInt}
+	}
+	if elem.Kind() == protoreflect.MessageKind || elem.Kind() == protoreflect.GroupKind {
+		return map[string]celtolean.PathAttr{"": celtolean.PathMessage}
 	}
 	if a, ok := numericAttr[elem.Kind()]; ok {
 		return map[string]celtolean.PathAttr{"": a}
@@ -437,7 +528,7 @@ func stepValue(fd protoreflect.FieldDescriptor, asElement bool) (celtolean.PathA
 	}
 	switch fd.Kind() {
 	case protoreflect.MessageKind, protoreflect.GroupKind:
-		return 0, resolveNode{msg: fd.Message()}
+		return celtolean.PathMessage, resolveNode{msg: fd.Message()}
 	case protoreflect.EnumKind:
 		return celtolean.PathEnumInt, resolveNode{}
 	default:

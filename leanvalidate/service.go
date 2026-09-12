@@ -53,16 +53,10 @@ func messagesRequiringValidation(root *protogen.Message) (map[protoreflect.FullN
 		infos[message.Desc.FullName()] = info
 		allPaths[message.Desc.ParentFile().Path()] = true
 		for _, field := range message.Fields {
-			if field.Desc.IsMap() || field.Message == nil {
+			if set := info.fieldRules[string(field.Desc.Name())]; set.ignoreAlways || set.ignoreNested {
 				continue
 			}
-			// Match validFieldEdge: a constrained singular message field refines
-			// the base message itself; its nested message does not force a
-			// validated structural edge. Repeated messages always do.
-			if !field.Desc.IsList() && len(info.fieldRules[string(field.Desc.Name())].rules) > 0 {
-				continue
-			}
-			if err := visit(field.Message); err != nil {
+			if err := visit(fieldMessage(field)); err != nil {
 				return err
 			}
 		}

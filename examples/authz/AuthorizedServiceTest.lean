@@ -20,8 +20,10 @@ def service : Valid.ExampleService := {
       call.policy.authz_create_self
     have _role :
         "editor" ∈ call.principal.toBase.roles ∨
-        "admin" ∈ call.principal.toBase.roles :=
-      call.policy.authz_create_editor
+        "admin" ∈ call.principal.toBase.roles := by
+      simpa [Cel.containsBy, Cel.toList, Cel.CollectionList.toList,
+        Array.any_eq_true', -Array.any_eq_true] using
+        call.policy.authz_create_editor
     have _delegation := call.policy.authz_create_delegation
     have _note := call.policy.authz_create_note
     have _email := call.policy.authz_create_email

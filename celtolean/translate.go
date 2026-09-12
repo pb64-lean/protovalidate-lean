@@ -116,6 +116,7 @@ const (
 	PathUInt64 // uint64, fixed64
 	PathFloat  // float  (Lean Float32)
 	PathDouble // double (Lean Float)
+	PathMessage
 )
 
 // ThisField describes how a message field is reachable in ThisFields mode.
@@ -132,6 +133,8 @@ type ThisField struct {
 
 // Result is a translated expression.
 type Result struct {
+	// Source is the original unoptimized parse tree for proof-side semantics.
+	Source *SourceDescription `json:"source,omitempty"`
 	// Lean is the emitted Lean expression.
 	Lean string `json:"lean"`
 	// Var is the binder name actually used for `this` (post collision-avoidance).
@@ -200,7 +203,12 @@ func Translate(cel string, opts Options) (*Result, error) {
 		regexes = append(regexes, re)
 	}
 	sort.Strings(regexes)
-	return &Result{Lean: p.text, Var: t.varName, Kind: p.kind.String(), Prec: p.prec, Regexes: regexes, Warnings: t.warnings}, nil
+	source, depth, err := sourceExpr(root)
+	if err != nil {
+		return nil, err
+	}
+	return &Result{Lean: p.text, Var: t.varName, Kind: p.kind.String(), Prec: p.prec, Regexes: regexes, Warnings: t.warnings,
+		Source: &SourceDescription{Original: cel, Expr: source, Depth: depth}}, nil
 }
 
 // freshName returns base if unused, else the first unused base_1, base_2, ...
@@ -278,11 +286,6 @@ type translator struct {
 	warnings []string
 	warned   map[string]bool
 	regexes  map[string]bool // literal regex patterns (for #guard emission)
-	// negDepth > 0 inside error-strict, non-monotone contexts (under !, an
-	// (in)equality of propositions, ...): guard-closing at ∧/∨ operands and
-	// ternary branches is disabled there — guards float outward instead — so
-	// a CEL evaluation error can never be absorbed by a surrounding negation.
-	negDepth int
 }
 
 func (t *translator) warn(msg string) {
@@ -309,22 +312,40 @@ func (t *translator) closeGuards(p piece) piece {
 	if len(p.guards) == 0 {
 		return p
 	}
-	text := t.liftProp(p).text
-	for i := len(p.guards) - 1; i >= 0; i-- {
-		g := p.guards[i]
-		text = "if " + g.hyp + " : " + g.cond + " then " + text + " else False"
+	f := t.falseBranch(p)
+	close := func(branch piece) piece {
+		text := t.liftProp(branch).text
+		for i := len(branch.guards) - 1; i >= 0; i-- {
+			g := branch.guards[i]
+			text = "if " + g.hyp + " : " + g.cond + " then " + text + " else False"
+		}
+		return piece{text: "(" + text + ")", prec: precAtom, kind: kProp}
 	}
-	return piece{text: "(" + text + ")", prec: precAtom, kind: kProp}
+	out, falsehood := close(p), close(f)
+	out.falsehood = &falsehood
+	return out
 }
 
-// closeGuardsPositive discharges guards only in positive polarity; in
-// non-monotone contexts they float to an enclosing positive position (at the
-// latest, the root).
-func (t *translator) closeGuardsPositive(p piece) piece {
-	if t.negDepth > 0 {
-		return p
+// falseBranch retains definedness: false and error are distinct outcomes.
+func (t *translator) falseBranch(p piece) piece {
+	if p.falsehood != nil {
+		out := *p.falsehood
+		out.guards = append(append([]guard{}, p.guards...), out.guards...)
+		return out
 	}
-	return t.closeGuards(p)
+	p = t.liftProp(p)
+	return piece{text: "¬" + p.at(precNot), prec: precNot, kind: kProp, guards: p.guards}
+}
+
+func (t *translator) booleanNot(p piece) piece {
+	if len(p.guards) == 0 && p.falsehood == nil {
+		return t.falseBranch(p)
+	}
+	p = t.closeGuards(p)
+	out := t.falseBranch(p)
+	p.falsehood = nil
+	out.falsehood = &p
+	return out
 }
 
 func mergeGuards(ps ...piece) []guard {
@@ -354,6 +375,12 @@ func (t *translator) liftProp(p piece) piece {
 // bodies of countP/filter). Props are wrapped in decide (all emitted atoms
 // are Decidable).
 func (t *translator) boolify(p piece) piece {
+	if p.falsehood != nil {
+		p = t.closeGuards(p)
+		defined := t.binary(opOr, p, t.falseBranch(p))
+		p.guards = []guard{t.newGuard(defined.text)}
+		p.falsehood = nil
+	}
 	if p.kind == kProp {
 		return piece{text: "decide " + p.at(precApp+1), prec: precApp, kind: kBool, guards: p.guards}
 	}
@@ -401,9 +428,6 @@ func (t *translator) literal(e ast.Expr) (piece, error) {
 		return p, nil
 	case types.Double:
 		p := atom(leanFloat(float64(v)), kTerm)
-		if float64(v) < 0 {
-			p.prec = precNeg
-		}
 		p.num = &constNum{kind: constDouble, d: float64(v)}
 		return p, nil
 	case types.String:
@@ -447,7 +471,6 @@ func (t *translator) ident(name string) (piece, error) {
 		t.warn("`now` maps to Cel.now: the refinement becomes evaluation-time dependent; " +
 			"consider keeping such constraints outside the subtype")
 		p := atom("Cel.now", kTerm)
-		p.noArithErr = true // the time model's arithmetic is total
 		return p, nil
 	default:
 		t.warn(fmt.Sprintf("free identifier %q kept verbatim; it must resolve in the Lean context of the generated code", name))
@@ -565,7 +588,7 @@ func (t *translator) selectExpr(sel ast.SelectExpr, deeper bool) (piece, error) 
 			return piece{}, err
 		}
 		field := sel.FieldName()
-		if deeper {
+		if deeper || (onPath && t.pathAttrs[ownPath] == PathMessage) {
 			field += "D"
 		}
 		p = piece{text: op.at(precApp+1) + "." + leanIdent(field), prec: precAtom, kind: kTerm, guards: op.guards}
@@ -746,23 +769,29 @@ func (t *translator) logicalChain(fn string, op binOp, c ast.CallExpr) (piece, e
 	flatten(fn, c.Args()[0], &operands)
 	flatten(fn, c.Args()[1], &operands)
 	parts := make([]string, 0, len(operands))
-	var guards []guard
+	falseParts := make([]string, 0, len(operands))
+	fallible := false
+	dual := opOr
+	if fn == operators.LogicalOr {
+		dual = opAnd
+	}
 	for _, o := range operands {
 		p, err := t.expr(o)
 		if err != nil {
 			return piece{}, err
 		}
-		// CEL's &&/|| absorb evaluation errors of one operand when the other
-		// decides the result; discharging each operand's guards inside its
-		// own conjunct/disjunct reproduces exactly that (in positive
-		// polarity — under a negation the guards float outward instead).
-		p = t.closeGuardsPositive(p)
-		guards = append(guards, p.guards...)
+		p = t.closeGuards(p)
+		fallible = fallible || p.falsehood != nil
+		falseParts = append(falseParts, t.falseBranch(p).at(dual.leftMin))
 		// leftMin is the stricter side; using it for every operand of the
 		// chain is safe for an associative operator.
 		parts = append(parts, t.liftProp(p).at(op.leftMin))
 	}
-	return piece{text: strings.Join(parts, " "+op.symbol+" "), prec: op.prec, kind: kProp, guards: guards}, nil
+	out := piece{text: strings.Join(parts, " "+op.symbol+" "), prec: op.prec, kind: kProp}
+	if fallible {
+		out.falsehood = &piece{text: strings.Join(falseParts, " "+dual.symbol+" "), prec: dual.prec, kind: kProp}
+	}
+	return out, nil
 }
 
 func (t *translator) call(c ast.CallExpr) (piece, error) {
@@ -775,18 +804,11 @@ func (t *translator) call(c ast.CallExpr) (piece, error) {
 	case operators.LogicalOr:
 		return t.logicalChain(fn, opOr, c)
 	case operators.LogicalNot:
-		// CEL `!` is error-strict: an evaluation error inside the operand
-		// must fail the rule, so guard-closing is disabled underneath and
-		// the guards close outside the negation.
-		t.negDepth++
 		p, err := t.expr(args[0])
-		t.negDepth--
 		if err != nil {
 			return piece{}, err
 		}
-		guards := p.guards
-		p = t.liftProp(p)
-		return piece{text: "¬" + p.at(precNot), prec: precNot, kind: kProp, guards: guards}, nil
+		return t.booleanNot(p), nil
 	case operators.Negate:
 		return t.negate(args[0])
 	case operators.Equals, operators.NotEquals:
@@ -800,7 +822,7 @@ func (t *translator) call(c ast.CallExpr) (piece, error) {
 	case operators.GreaterEquals:
 		return t.binaryArgs(cmpOp("≥"), args)
 	case operators.In, operators.OldIn:
-		return t.binaryArgs(cmpOp("∈"), args)
+		return t.membership(args)
 	case operators.Add:
 		return t.arith(arithOp("+"), "addOk", args)
 	case operators.Subtract:
@@ -808,9 +830,9 @@ func (t *translator) call(c ast.CallExpr) (piece, error) {
 	case operators.Multiply:
 		return t.arith(arithOp("*"), "mulOk", args)
 	case operators.Divide:
-		return t.arith(arithOp("/"), "", args)
+		return t.arith(arithOp("/"), "divOk", args)
 	case operators.Modulo:
-		return t.arith(arithOp("%"), "", args)
+		return t.arith(arithOp("%"), "modOk", args)
 	case operators.Index:
 		return t.index(args)
 	case operators.Conditional:
@@ -839,8 +861,66 @@ func (t *translator) binaryArgs(op binOp, args []ast.Expr) (piece, error) {
 	if err := t.checkLiterals(l, r); err != nil {
 		return piece{}, err
 	}
+	if operation, ok := map[string]string{"<": "less", "≤": "lessEqual", ">": "greater", "≥": "greaterEqual"}[op.symbol]; ok {
+		if out, mixed := t.mixedComparison(operation, l, r); mixed {
+			return out, nil
+		}
+	}
 	l, r = t.unifyWidth(l, r)
-	return t.binary(op, l, r), nil
+	out := t.binary(op, l, r)
+	// CEL ordered double comparison errors on NaN. The definedness rail
+	// must survive negation and enclosing Boolean operators.
+	if (op.symbol == "<" || op.symbol == "≤" || op.symbol == ">" || op.symbol == "≥") &&
+		((l.dom != nil && l.dom.float) || (r.dom != nil && r.dom.float) ||
+			(l.num != nil && l.num.kind == constDouble) || (r.num != nil && r.num.kind == constDouble)) {
+		out.guards = append(out.guards, t.newGuard("Cel.floatOrderOk "+l.at(precApp+1)+" "+r.at(precApp+1)))
+	}
+	return out, nil
+}
+
+func (t *translator) membership(args []ast.Expr) (piece, error) {
+	item, err := t.expr(args[0])
+	if err != nil {
+		return piece{}, err
+	}
+	collection, err := t.expr(args[1])
+	if err != nil {
+		return piece{}, err
+	}
+	if err := t.checkLiterals(item, collection); err != nil {
+		return piece{}, err
+	}
+	if path, known := t.pathOf(args[1]); known && t.pathAttrs[IterElem(path)].domain() != nil && item.num != nil {
+		switch item.num.kind {
+		case constInt:
+			item.text, item.dom = "("+item.text+" : Int64)", domI64
+		case constUint:
+			item.text, item.dom = "("+item.text+" : UInt64)", domU64
+		case constDouble:
+			item.dom = domF64
+		}
+		item.prec = precAtom
+	}
+	left := piece{text: "a", prec: precAtom, kind: kTerm, dom: item.dom}
+	right := piece{text: "b", prec: precAtom, kind: kTerm}
+	if path, known := t.pathOf(args[1]); known {
+		attribute := t.pathAttrs[IterElem(path)]
+		right.dom = attribute.domain()
+		if attribute == PathEnumInt {
+			right.text += ".toInt32"
+		}
+	}
+	left, right = t.widenFloat(left), t.widenFloat(right)
+	comparison := ""
+	if mixed, ok := t.mixedComparison("equal", left, right); ok {
+		comparison = mixed.text
+	} else {
+		left, right = t.unifyWidth(left, right)
+		comparison = left.at(precApp+1) + " == " + right.at(precApp+1)
+	}
+	return piece{text: "Cel.containsBy (fun a b => " + comparison + ") " + item.at(precApp+1) +
+		" (Cel.toList " + collection.at(precApp+1) + ")", prec: precApp, kind: kBool,
+		guards: mergeGuards(item, collection)}, nil
 }
 
 // arith renders +/-/*/(/)/(%) with CEL's overflow-error semantics: constant
@@ -849,8 +929,8 @@ func (t *translator) binaryArgs(op binOp, args []ast.Expr) (piece, error) {
 // overflow in CEL falsifies the guarded proposition. Operands that cannot
 // produce arithmetic errors (string/bytes/list/map literals,
 // timestamp/duration constants, now) skip the guard — concatenation and the
-// time model are total. Division and modulo agree with CEL in range and need
-// no guard, but do take part in widening.
+// time model are total. Division and modulo also check zero divisors and
+// signed overflow after widening to CEL's numeric domain.
 //
 // Widening: CEL performs *all* integer arithmetic at 64 bits, so a 32-bit
 // proto field whose domain the plugin supplied is lifted to its CEL width
@@ -867,15 +947,27 @@ func (t *translator) arith(op binOp, okFn string, args []ast.Expr) (piece, error
 		return piece{}, err
 	}
 	l, r = t.widen(l), t.widen(r)
+	// A constant-only division needs an explicit CEL carrier: a guard and
+	// the value expression otherwise infer separate polymorphic numerals.
+	if (okFn == "divOk" || okFn == "modOk") && l.num != nil && r.num != nil && l.num.kind == r.num.kind {
+		carrier := "Int64"
+		if l.num.kind == constUint {
+			carrier = "UInt64"
+		} else if l.num.kind == constDouble {
+			carrier = "Float"
+		}
+		l.text, r.text = "("+l.text+" : "+carrier+")", "("+r.text+" : "+carrier+")"
+		l.prec, r.prec = precAtom, precAtom
+	}
 	if err := t.checkLiterals(l, r); err != nil {
 		return piece{}, err
 	}
 	out := t.binary(op, l, r)
 	out.dom = arithDom(l, r)
 	switch {
-	case okFn == "":
-		// Division/modulo: no CEL error to guard (the fixed-width Lean
-		// operators truncate toward zero exactly like CEL).
+	case okFn == "divOk" || okFn == "modOk":
+		g := t.newGuard("Cel." + okFn + " " + l.at(precApp+1) + " " + r.at(precApp+1))
+		out.guards = append(out.guards, g)
 	case l.num != nil && r.num != nil:
 		// Constant arithmetic: range-check the folded value here (there is
 		// no typed operand to anchor an ArithOk guard). Mixed const domains
@@ -980,25 +1072,62 @@ func (t *translator) negate(arg ast.Expr) (piece, error) {
 // equality renders ==/!=. When an operand is itself a proposition (e.g. the
 // CEL bool-of-bools `(a == b) == c`), propositional equality would not
 // type-check against a Bool operand, so ↔ is used instead. Equality is
-// error-strict and (for props) non-monotone, so operand guards float outward
-// rather than closing inside.
+// error-strict: both operands must produce a value.
 func (t *translator) equality(fn string, args []ast.Expr) (piece, error) {
-	t.negDepth++
 	l, lerr := t.expr(args[0])
 	r, rerr := t.expr(args[1])
-	t.negDepth--
 	if lerr != nil {
 		return piece{}, lerr
 	}
 	if rerr != nil {
 		return piece{}, rerr
 	}
+	for index, argument := range args {
+		path, known := t.pathOf(argument)
+		other := args[1-index]
+		if known && t.pathAttrs[path] == PathMessage && other.Kind() == ast.LiteralKind {
+			if _, isNull := other.AsLiteral().(types.Null); isNull {
+				predicate := "False"
+				if fn == operators.NotEquals {
+					predicate = "True"
+				}
+				return piece{text: predicate, prec: precAtom, kind: kProp, guards: mergeGuards(l, r)}, nil
+			}
+		}
+	}
 	l, r = t.widenFloat(l), t.widenFloat(r)
 	if err := t.checkLiterals(l, r); err != nil {
 		return piece{}, err
 	}
+	if out, mixed := t.mixedComparison("equal", l, r); mixed {
+		if fn == operators.NotEquals {
+			out.text = "!(" + out.text + ")"
+		}
+		return out, nil
+	}
 	l, r = t.unifyWidth(l, r)
+	// Propositional equality is reflexive, whereas IEEE equality rejects NaN.
+	// Descriptor-known floats and floating literals select IEEE comparison.
+	if (l.dom != nil && l.dom.float) || (r.dom != nil && r.dom.float) ||
+		(l.num != nil && l.num.kind == constDouble) || (r.num != nil && r.num.kind == constDouble) {
+		text := "Cel.floatEq " + l.at(precApp+1) + " " + r.at(precApp+1)
+		if fn == operators.NotEquals {
+			text = "!(" + text + ")"
+		}
+		return piece{text: text, prec: precApp, kind: kBool, guards: mergeGuards(l, r)}, nil
+	}
 	if l.kind == kProp || r.kind == kProp {
+		if len(l.guards) != 0 || len(r.guards) != 0 || l.falsehood != nil || r.falsehood != nil {
+			l, r = t.closeGuards(l), t.closeGuards(r)
+			lf, rf := t.falseBranch(l), t.falseBranch(r)
+			out := t.binary(opOr, t.binary(opAnd, l, r), t.binary(opAnd, lf, rf))
+			falsehood := t.binary(opOr, t.binary(opAnd, l, rf), t.binary(opAnd, lf, r))
+			out.falsehood = &falsehood
+			if fn == operators.NotEquals {
+				return t.booleanNot(out), nil
+			}
+			return out, nil
+		}
 		guards := mergeGuards(l, r)
 		l, r = t.liftProp(l), t.liftProp(r)
 		iff := piece{text: l.at(precIff+1) + " ↔ " + r.at(precIff+1), prec: precIff, kind: kProp, guards: guards}
@@ -1052,43 +1181,13 @@ func boolLitArg(e ast.Expr) (value, ok bool) {
 // propositions a Lean author would write (c → p, c ∨ p, c ∧ p); the general
 // case stays a (decidable) if-then-else.
 //
-// Error guards: the ternary is strict in its condition (an erroring condition
-// errors the whole ternary), so condition guards float outward; each branch
-// is only evaluated when taken, so branch guards close per-branch (in
-// positive polarity).
+// The condition must produce a Boolean value; only the selected branch
+// contributes a value or an error.
 func (t *translator) conditional(args []ast.Expr) (piece, error) {
-	t.negDepth++ // condition guards must not close inside the condition
 	cond, err := t.expr(args[0])
-	t.negDepth--
 	if err != nil {
 		return piece{}, err
 	}
-	cond = t.liftProp(cond)
-
-	if v, ok := boolLitArg(args[2]); ok {
-		branch, err := t.expr(args[1])
-		if err != nil {
-			return piece{}, err
-		}
-		branch = t.liftProp(t.closeGuardsPositive(branch))
-		if v {
-			return piece{
-				text:   cond.at(precArrow+1) + " → " + branch.at(precArrow),
-				prec:   precArrow,
-				kind:   kProp,
-				guards: mergeGuards(cond, branch),
-			}, nil
-		}
-		return t.binary(opAnd, cond, branch), nil
-	}
-	if v, ok := boolLitArg(args[1]); ok && v {
-		branch, err := t.expr(args[2])
-		if err != nil {
-			return piece{}, err
-		}
-		return t.binary(opOr, cond, t.liftProp(t.closeGuardsPositive(branch))), nil
-	}
-
 	a, err := t.expr(args[1])
 	if err != nil {
 		return piece{}, err
@@ -1097,10 +1196,13 @@ func (t *translator) conditional(args []ast.Expr) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
+	cond = t.liftProp(t.closeGuards(cond))
+	fallible := cond.falsehood != nil || a.falsehood != nil || b.falsehood != nil ||
+		len(a.guards) != 0 || len(b.guards) != 0
 	resKind := kTerm
 	switch {
 	case a.kind == kProp || b.kind == kProp:
-		a, b = t.liftProp(t.closeGuardsPositive(a)), t.liftProp(t.closeGuardsPositive(b))
+		a, b = t.liftProp(a), t.liftProp(b)
 		resKind = kProp
 	case a.kind == kBool && b.kind == kBool:
 		resKind = kBool
@@ -1108,13 +1210,45 @@ func (t *translator) conditional(args []ast.Expr) (piece, error) {
 		// Both branches are values: they must elaborate at one Lean type.
 		a, b = t.unifyWidth(a, b)
 	}
+	if fallible && resKind != kTerm {
+		a, b = t.closeGuards(a), t.closeGuards(b)
+		cf := t.falseBranch(cond)
+		out := t.binary(opOr, t.binary(opAnd, cond, a), t.binary(opAnd, cf, b))
+		falsehood := t.binary(opOr, t.binary(opAnd, cond, t.falseBranch(a)),
+			t.binary(opAnd, cf, t.falseBranch(b)))
+		out.falsehood = &falsehood
+		return out, nil
+	}
+	if fallible {
+		optional := func(p piece) string {
+			text := "some " + p.at(precApp+1)
+			for i := len(p.guards) - 1; i >= 0; i-- {
+				g := p.guards[i]
+				text = "if " + g.hyp + " : " + g.cond + " then " + text + " else none"
+			}
+			return text
+		}
+		value := "(if " + cond.text + " then " + optional(a) + " else if " +
+			t.falseBranch(cond).text + " then " + optional(b) + " else none)"
+		g := t.newGuard(value + ".isSome")
+		g.dependent = true
+		return piece{text: value + ".get " + g.hyp, prec: precApp, kind: kTerm,
+			guards: []guard{g}, dom: arithDom(a, b)}, nil
+	}
+	if v, ok := boolLitArg(args[2]); ok {
+		if v {
+			return piece{text: cond.at(precArrow+1) + " → " + t.liftProp(a).at(precArrow),
+				prec: precArrow, kind: kProp}, nil
+		}
+		return t.binary(opAnd, cond, a), nil
+	}
+	if v, ok := boolLitArg(args[1]); ok && v {
+		return t.binary(opOr, cond, b), nil
+	}
 	return piece{
 		text: "if " + cond.text + " then " + a.text + " else " + b.text,
 		prec: precLow,
 		kind: resKind,
 		dom:  arithDom(a, b),
-		// Term/Bool branch guards float (conservative: both branches must be
-		// error-free); Prop branch guards were closed per-branch above.
-		guards: mergeGuards(cond, a, b),
 	}, nil
 }

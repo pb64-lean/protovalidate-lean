@@ -54,11 +54,13 @@ lean_assurance_test(
     module_prefixes = ["MoneyValid.money"],
     policy_mode = "exact",
     principal_theorem_types = {
+        "common.v1.Valid.Money.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (base : common.v1.Money), common.v1.Valid.Money.ValidPred base ↔ common.v1.Valid.Money.schemaRules.Accepts native (common.v1.Valid.Money.schemaValue base)",
         "common.v1.Valid.Money.decodeValid_sound": "∀ {bytes : ByteArray} {v : common.v1.Valid.Money}, common.v1.Valid.Money.decodeValid bytes = Except.ok v → ∃ base, common.v1.Money.decode bytes = Except.ok base ∧ common.v1.Valid.Money.validate base = Except.ok v",
         "common.v1.Valid.Money.validate_complete": "∀ {base : common.v1.Money}, common.v1.Valid.Money.ValidPred base → (common.v1.Valid.Money.validate base).isOk",
         "common.v1.Valid.Money.validate_sound": "∀ {base : common.v1.Money} {v : common.v1.Valid.Money}, common.v1.Valid.Money.validate base = Except.ok v → common.v1.Valid.Money.ValidPred base",
     },
     principal_theorems = [
+        "common.v1.Valid.Money.schema_preserves",
         "common.v1.Valid.Money.validate_sound",
         "common.v1.Valid.Money.validate_complete",
         "common.v1.Valid.Money.decodeValid_sound",

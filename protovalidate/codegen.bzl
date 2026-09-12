@@ -252,6 +252,23 @@ def lean_protovalidate_library(
         lean_proto,
         Label("//lean:protovalidate_cel"),
         Label("//lean:protovalidate_runtime"),
+        Label("//lean:protovalidate_schema_structure"),
+        Label("//lean:protovalidate_schema_standard"),
+        Label("//lean:protovalidate_schema_meaning"),
+        Label("//lean:protovalidate_source_primitive_laws"),
+        Label("//lean:protovalidate_schema_recognizers"),
+        Label("//lean:protovalidate_schema_bytes_laws"),
+        Label("//lean:protovalidate_schema_collection_laws"),
+        Label("//lean:protovalidate_schema_floating_laws"),
+        Label("//lean:protovalidate_schema_float_zero_laws"),
+        Label("//lean:protovalidate_schema_equality_laws"),
+        Label("//lean:protovalidate_source_collection_laws"),
+        Label("//lean:protovalidate_source_compiler_formats"),
+        Label("//lean:protovalidate_source_compiler_time"),
+        Label("//lean:protovalidate_source_map_laws"),
+        Label("//lean:protovalidate_source_map_observation"),
+        Label("//lean:protovalidate_schema_construction_laws"),
+        Label("//lean:protovalidate_schema_time_laws"),
     ]
     if _generate_grpc:
         lean_deps = lean_deps + [

@@ -122,9 +122,11 @@ type propPlan struct {
 	// predText/checkText phrase the same rule over the base value's
 	// constructed views: predText references ValidPred fields by name,
 	// checkText the checkPred hypothesis binders.
-	predText  string
-	checkText string
-	rule      *validatepb.Rule
+	predText          string
+	checkText         string
+	canonicalText     string
+	schemaLocalParams []string
+	rule              *validatepb.Rule
 }
 
 // refFn resolves a ValidPred conjunct name to its reference text in the
@@ -187,10 +189,12 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 	out.P()
 	if len(order) == 0 && len(services) == 0 {
 		out.P("-- No messages with protovalidate rules.")
-		return nil
 	}
 
 	body := &strings.Builder{}
+	if err := fg.emitSchemaObservations(body, f); err != nil {
+		return err
+	}
 	for _, mi := range order {
 		if err := fg.emitMessage(body, mi); err != nil {
 			return fmt.Errorf("message %s: %w", mi.msg.Desc.FullName(), err)
@@ -201,7 +205,26 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 	}
 
 	out.P("public import Protovalidate.Cel")
+	out.P("public meta import Protovalidate.Cel")
 	out.P("public import Protovalidate.Runtime")
+	out.P("public meta import Protovalidate.Cel.SourceValue")
+	out.P("public meta import Protovalidate.Schema.Structure")
+	out.P("public meta import Protovalidate.Schema.Standard")
+	out.P("public meta import Protovalidate.Schema.Meaning")
+	out.P("public meta import Protovalidate.Cel.SourcePrimitiveLaws")
+	out.P("public meta import Protovalidate.Schema.Recognizers")
+	out.P("public meta import Protovalidate.Schema.BytesLaws")
+	out.P("public meta import Protovalidate.Schema.CollectionLaws")
+	out.P("public meta import Protovalidate.Schema.FloatingLaws")
+	out.P("public meta import Protovalidate.Schema.FloatZeroLaws")
+	out.P("public meta import Protovalidate.Schema.EqualityLaws")
+	out.P("public meta import Protovalidate.Cel.SourceCollectionLaws")
+	out.P("public meta import Protovalidate.Cel.SourceCompilerFormats")
+	out.P("public meta import Protovalidate.Cel.SourceCompilerTime")
+	out.P("public meta import Protovalidate.Cel.SourceMapLaws")
+	out.P("public meta import Protovalidate.Cel.SourceMapObservation")
+	out.P("public meta import Protovalidate.Schema.ConstructionLaws")
+	out.P("public meta import Protovalidate.Schema.TimeLaws")
 	if len(services) > 0 {
 		out.P("public import Protovalidate.Authz")
 		out.P("public import ", principalBaseModule)
@@ -212,22 +235,27 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 		// the implementation meta-imported under the module system.
 		out.P("meta import Protovalidate.Cel.Regex")
 	}
-	out.P("public import ", cfg.BasePrefix, ".", protoStem(f.Desc.Path()))
+	out.P("public import ", protoModule(cfg.BasePrefix, f.Desc.Path()))
+	out.P("public meta import ", protoModule(cfg.BasePrefix, f.Desc.Path()))
 	imports := f.Desc.Imports()
 	for i := 0; i < imports.Len(); i++ {
 		dep := imports.Get(i)
 		if targets[dep.Path()] {
-			out.P("public import ", cfg.BasePrefix, ".", protoStem(dep.Path()))
-			out.P("public import ", cfg.Prefix, ".", protoStem(dep.Path()))
+			out.P("public import ", protoModule(cfg.BasePrefix, dep.Path()))
+			out.P("public meta import ", protoModule(cfg.BasePrefix, dep.Path()))
+			out.P("public import ", protoModule(cfg.Prefix, dep.Path()))
 		} else if dm, ok := cfg.DepModules[dep.Path()]; ok {
-			out.P("public import ", dm.Base, ".", protoStem(dep.Path()))
-			out.P("public import ", dm.Valid, ".", protoStem(dep.Path()))
+			out.P("public import ", protoModule(dm.Base, dep.Path()))
+			out.P("public meta import ", protoModule(dm.Base, dep.Path()))
+			out.P("public import ", protoModule(dm.Valid, dep.Path()))
 		}
 	}
 	out.P()
 	out.P("public section")
 	out.P()
 	out.P("set_option linter.unusedVariables false")
+	out.P("set_option linter.unusedSimpArgs false")
+	out.P("set_option maxHeartbeats 1000000")
 	out.P()
 	if len(fg.regexes) > 0 {
 		out.P("-- Acceptance backstop: every literal regex must be inside the subset the")
@@ -365,12 +393,9 @@ func zeroEscape(p *fieldPlan, subject string) string {
 	case protoreflect.BoolKind:
 		return subject + " = false"
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return subject + " = 0.0"
+		return descriptorFloatZero(p.f.Desc.Kind(), subject)
 	case protoreflect.EnumKind:
-		if zero := p.f.Enum.Desc.Values().ByNumber(0); zero != nil {
-			return "(" + subject + " matches ." + celtolean.LeanIdent(string(zero.Name())) + ")"
-		}
-		return subject + " = default"
+		return subject + ".toInt32 = 0"
 	default:
 		return subject + " = 0"
 	}
@@ -382,7 +407,6 @@ func zeroEscape(p *fieldPlan, subject string) string {
 func requiredRule(p *fieldPlan) loweredRule {
 	kind := p.f.Desc.Kind()
 	shape := p.shape
-	enum := p.f.Enum
 	return loweredRule{
 		id:      "required",
 		message: "value is required",
@@ -399,14 +423,9 @@ func requiredRule(p *fieldPlan) loweredRule {
 			case protoreflect.BoolKind:
 				return subject + " = true", 50, nil
 			case protoreflect.FloatKind, protoreflect.DoubleKind:
-				return subject + " ≠ 0.0", 50, nil
+				return "¬(" + descriptorFloatZero(kind, subject) + ")", 40, nil
 			case protoreflect.EnumKind:
-				if enum != nil {
-					if zero := enum.Desc.Values().ByNumber(0); zero != nil {
-						return "¬(" + subject + " matches ." + celtolean.LeanIdent(string(zero.Name())) + ")", 40, nil
-					}
-				}
-				return subject + " ≠ default", 50, nil
+				return subject + ".toInt32 ≠ 0", 50, nil
 			default:
 				return subject + " ≠ 0", 50, nil
 			}
@@ -588,8 +607,15 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	// Validated element types and subtype refinements.
 	for _, p := range fields {
 		if dep := validFieldEdge(mi, p.f, fg.msgs, fg.covered); dep != nil && dep.needsValid {
-			p.nested = dep
-			if p.shape == shapeList {
+			if p.shape == shapeMap {
+				p.rules = append(p.rules, quantified("map.values.message", "every map value must be valid",
+					[]loweredRule{nestedValidationRule(dep)}, func(subject string) string { return subject + ".values" }))
+			} else if p.shape == shapeOption && p.constrained() {
+				p.rules = append(p.rules, nestedValidationRule(dep))
+			} else {
+				p.nested = dep
+			}
+			if p.nested != nil && p.shape == shapeList {
 				// Rules on a repeated-message field refine the array of
 				// *validated* elements, composing the structural list rule
 				// with per-element validation.
@@ -681,7 +707,11 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			p.thisType = payload
 			mem := &oneofMember{plan: p}
 			if dep := validFieldEdge(mi, fd, fg.msgs, fg.covered); dep != nil && dep.needsValid {
-				mem.nested = dep
+				if p.constrained() {
+					p.rules = append(p.rules, nestedValidationRule(dep))
+				} else {
+					mem.nested = dep
+				}
 			}
 			op.members = append(op.members, mem)
 		}
@@ -765,7 +795,11 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", r.GetId(), err)
 		}
-		res, err := fg.translate(r.GetExpression(), celtolean.Options{ThisFields: thisFields, PathAttrs: attrs})
+		paths, err := descriptorCELPathFields(m.Desc, r.GetExpression(), "", thisFields)
+		if err != nil {
+			return err
+		}
+		res, err := fg.translate(r.GetExpression(), celtolean.Options{ThisFields: thisFields, PathAttrs: attrs, PathFields: paths})
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", r.GetId(), err)
 		}
@@ -989,16 +1023,35 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", pr.rule.GetId(), err)
 		}
-		res, err := fg.translate(pr.rule.GetExpression(), celtolean.Options{ThisFields: predThisFields(predRef), PathAttrs: attrs})
+		predViews := predThisFields(predRef)
+		predPaths, err := descriptorCELPathFields(m.Desc, pr.rule.GetExpression(), bName, predViews)
+		if err != nil {
+			return err
+		}
+		res, err := fg.translate(pr.rule.GetExpression(), celtolean.Options{ThisFields: predViews, PathAttrs: attrs, PathFields: predPaths})
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", pr.rule.GetId(), err)
 		}
 		pr.predText = res.Lean
-		res, err = fg.translate(pr.rule.GetExpression(), celtolean.Options{ThisFields: predThisFields(checkRef), PathAttrs: attrs})
+		checkViews := predThisFields(checkRef)
+		checkPaths, err := descriptorCELPathFields(m.Desc, pr.rule.GetExpression(), bName, checkViews)
+		if err != nil {
+			return err
+		}
+		res, err = fg.translate(pr.rule.GetExpression(), celtolean.Options{ThisFields: checkViews, PathAttrs: attrs, PathFields: checkPaths})
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", pr.rule.GetId(), err)
 		}
 		pr.checkText = res.Lean
+		canonicalOptions, err := schemaMessageOptions(m, pr.rule.GetExpression(), bName)
+		if err != nil {
+			return err
+		}
+		canonical, err := fg.translate(pr.rule.GetExpression(), canonicalOptions)
+		if err != nil {
+			return err
+		}
+		pr.canonicalText = canonical.Lean
 	}
 
 	// Conjunct Prop texts (rendered per reference context).
@@ -1152,6 +1205,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	w.WriteString("\n")
 
 	// ---- checkPred -----------------------------------------------------------
+	w.WriteString("set_option maxHeartbeats 4000000 in\n")
 	fmt.Fprintf(w, "/-- Decide `ValidPred` wholesale: a proof of every rule, or a refutation with\n")
 	fmt.Fprintf(w, "the first violation in protovalidate rule order. -/\n")
 	fmt.Fprintf(w, "def %s.checkPred (%s : %s) : %s.Decision (%s.ValidPred %s) :=\n",
@@ -1332,23 +1386,21 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	// ValidPred is a structure: the anonymous constructor is required even for
 	// a single conjunct (a bare proof term would not coerce).
 	finalOk := ".ok ⟨" + strings.Join(finalProof, ", ") + "⟩"
-	var propConds, propHyps, propErrs []string
 	for _, pr := range props {
-		propConds = append(propConds, pr.checkText)
-		propHyps = append(propHyps, pr.hyp)
 		msg := pr.rule.GetMessage()
 		if msg == "" {
 			msg = pr.rule.GetExpression()
 		}
-		propErrs = append(propErrs,
-			".fail (fun "+hhName+" => "+pr.hyp+" "+hhName+"."+pr.name+") "+violationLit("", pr.rule.GetId(), msg))
+		fmt.Fprintf(w, "  %s.Decision.step (q := %s)\n", runtimeNS, pr.checkText)
+		fmt.Fprintf(w, "    (if %s : %s then .ok %s else .fail %s %s)\n", pr.hyp, pr.checkText, pr.hyp, pr.hyp, violationLit("", pr.rule.GetId(), msg))
+		fmt.Fprintf(w, "    (fun %s => %s.%s) fun %s =>\n", hhName, hhName, pr.name, pr.hyp)
 	}
-	iteChain(w, "  ", propHyps, propConds, finalOk, propErrs)
+	fmt.Fprintf(w, "  %s\n", finalOk)
 	w.WriteString("\n")
 
 	// ---- ofPred --------------------------------------------------------------
 	fmt.Fprintf(w, "/-- Construct the validated structure from a `ValidPred` proof. -/\n")
-	fmt.Fprintf(w, "def %s.ofPred (%s : %s) (%s : %s.ValidPred %s) : %s :=\n",
+	fmt.Fprintf(w, "@[expose] def %s.ofPred (%s : %s) (%s : %s.ValidPred %s) : %s :=\n",
 		local, bName, base, hName, local, bName, local)
 	var assigns []string
 	for _, p := range fields {
@@ -1387,7 +1439,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 
 	// ---- toBase ---------------------------------------------------------------
 	fmt.Fprintf(w, "/-- Forget the refinements (any unknown fields are dropped). -/\n")
-	fmt.Fprintf(w, "def %s.toBase (v : %s) : %s :=\n", local, local, base)
+	fmt.Fprintf(w, "@[expose] def %s.toBase (v : %s) : %s :=\n", local, local, base)
 	var backs []string
 	for _, p := range fields {
 		expr := "v." + p.leanName
@@ -1443,6 +1495,61 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	fmt.Fprintf(w, "    ∃ %s, %s.decode bytes = Except.ok %s ∧ %s.validate %s = Except.ok %s :=\n",
 		bName, base, bName, local, bName, vName)
 	fmt.Fprintf(w, "  %s.decodeThenValidate_sound %s\n\n", runtimeNS, hName)
+	emitSchemaReconstruction(w, m, fields, oneofs)
+	schemaFields := append([]*fieldPlan{}, fields...)
+	for _, oneof := range oneofs {
+		for _, member := range oneof.members {
+			plan := *member.plan
+			plan.nested = member.nested
+			schemaFields = append(schemaFields, &plan)
+		}
+	}
+	if err := fg.emitSchemaCELFields(w, m, schemaFields); err != nil {
+		return err
+	}
+	if err := emitSchemaCELMessages(w, m); err != nil {
+		return err
+	}
+	if err := fg.emitScalarSchemaFields(w, m, schemaFields); err != nil {
+		return err
+	}
+	if err := fg.emitSchemaArrayLocals(w, m, fields); err != nil {
+		return err
+	}
+	proofTypes := map[string]string{}
+	for _, field := range fields {
+		if field.presenceConj != "" {
+			proofTypes[field.presenceConj] = presenceType(fieldAccess(field))
+		}
+		if field.elemsConj != "" {
+			proofTypes[field.elemsConj] = elemsTypeText(field)
+		}
+		if field.mainConj != "" {
+			text, err := fieldMainType(field, predRef)
+			if err != nil {
+				return err
+			}
+			proofTypes[field.mainConj] = text
+		}
+	}
+	for _, oneof := range oneofs {
+		if oneof.presenceConj != "" {
+			proofTypes[oneof.presenceConj] = presenceType(oneofAccess(oneof))
+		}
+		if oneof.mainConj != "" {
+			proofTypes[oneof.mainConj] = oneofMainType(oneof)
+		}
+	}
+	localMessages, err := fg.emitSchemaMessageLocals(w, m, fields, oneofs, props, proofTypes, bName)
+	if err != nil {
+		return err
+	}
+	if err := fg.emitSchemaNativePreservation(w, m, fields, oneofs, props, proofTypes, conjOrder, bName, localMessages); err != nil {
+		return err
+	}
+	if err := fg.emitScalarSchemaPreservation(w, m, fields, oneofs, localMessages); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1506,7 +1613,7 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 
 	// ---- ValidPred -----------------------------------------------------------
 	fmt.Fprintf(w, "/-- Declarative validity of the active `%s.%s` case. -/\n", m.Desc.FullName(), op.protoName)
-	fmt.Fprintf(w, "def %s.ValidPred : %s → Prop\n", op.sumLocal, op.baseSum)
+	fmt.Fprintf(w, "@[expose] def %s.ValidPred : %s → Prop\n", op.sumLocal, op.baseSum)
 	for _, mem := range op.members {
 		p := mem.plan
 		switch {
@@ -1548,7 +1655,7 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 
 	// ---- ofPred --------------------------------------------------------------
 	fmt.Fprintf(w, "/-- Construct the validated sum from a `ValidPred` proof. -/\n")
-	fmt.Fprintf(w, "def %s.ofPred : (%s : %s) → %s.ValidPred %s → %s\n",
+	fmt.Fprintf(w, "@[expose] def %s.ofPred : (%s : %s) → %s.ValidPred %s → %s\n",
 		op.sumLocal, bName, op.baseSum, op.sumLocal, bName, op.sumLocal)
 	for _, mem := range op.members {
 		p := mem.plan
@@ -1590,7 +1697,7 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 	fmt.Fprintf(w, "  %s.Decision.toExcept_isOk %s\n\n", runtimeNS, hName)
 
 	fmt.Fprintf(w, "/-- Forget the refinements. -/\n")
-	fmt.Fprintf(w, "def %s.toBase (v : %s) : %s :=\n", op.sumLocal, op.sumLocal, op.baseSum)
+	fmt.Fprintf(w, "@[expose] def %s.toBase (v : %s) : %s :=\n", op.sumLocal, op.sumLocal, op.baseSum)
 	fmt.Fprintf(w, "  match v with\n")
 	for _, mem := range op.members {
 		p := mem.plan
@@ -1738,11 +1845,7 @@ func (p *fieldPlan) hasText(text string) string {
 	case protoreflect.BoolKind:
 		return text
 	case protoreflect.EnumKind:
-		zero := p.f.Enum.Desc.Values().ByNumber(0)
-		if zero == nil {
-			return ""
-		}
-		return "!(" + text + " matches ." + celtolean.LeanIdent(string(zero.Name())) + ")"
+		return text + ".toInt32 != 0"
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
 		return text + " != 0.0"
 	case protoreflect.MessageKind, protoreflect.GroupKind:

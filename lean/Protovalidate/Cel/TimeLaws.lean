@@ -1,0 +1,116 @@
+module
+
+public import Protovalidate.Cel
+public import Protovalidate.Cel.TimeMeaning
+
+public section
+
+namespace Cel.Semantics.Time
+
+theorem timestamp_normalization (n : Int)
+    (h : google.protobuf.Timestamp.inRange n = true) :
+    (google.protobuf.Timestamp.ofTotalNanos n).toTotalNanos = n := by
+  simp only [google.protobuf.Timestamp.inRange, Bool.and_eq_true, decide_eq_true_eq] at h
+  have hs : (Int64.ofInt (n / 1000000000)).toInt = n / 1000000000 := by
+    apply Int64.toInt_ofInt_of_le <;> omega
+  have hn : (Int32.ofInt (n % 1000000000)).toInt = n % 1000000000 := by
+    apply Int32.toInt_ofInt_of_le <;> omega
+  simp only [google.protobuf.Timestamp.ofTotalNanos, google.protobuf.Timestamp.toTotalNanos,
+    hs, hn]
+  omega
+
+theorem duration_normalization (n : Int)
+    (h : google.protobuf.Duration.inRange n = true) :
+    (google.protobuf.Duration.ofTotalNanos n).toTotalNanos = n := by
+  simp only [google.protobuf.Duration.inRange, Bool.and_eq_true, decide_eq_true_eq] at h
+  have hs : (Int64.ofInt (n.tdiv 1000000000)).toInt = n.tdiv 1000000000 := by
+    apply Int64.toInt_ofInt_of_le <;>
+      simp only [Int.tdiv_eq_ediv, show Int.sign 1000000000 = 1 from rfl] <;>
+        split <;> omega
+  have hn : (Int32.ofInt (n.tmod 1000000000)).toInt = n.tmod 1000000000 := by
+    apply Int32.toInt_ofInt_of_le <;>
+      simp only [Int.tmod_eq_emod] <;> split <;> omega
+  simp only [google.protobuf.Duration.ofTotalNanos, google.protobuf.Duration.toTotalNanos,
+    hs, hn]
+  have := Int.tmod_add_mul_tdiv n 1000000000
+  omega
+
+private theorem timestamp_checked (n : Int) :
+    (if google.protobuf.Timestamp.inRange n then
+      some (google.protobuf.Timestamp.ofTotalNanos n).toTotalNanos else none) =
+      timestampChecked n := by
+  by_cases h : google.protobuf.Timestamp.inRange n = true
+  · have bounds := h
+    simp only [google.protobuf.Timestamp.inRange, Bool.and_eq_true, decide_eq_true_eq] at bounds
+    simp [timestampChecked, h, bounds, timestamp_normalization n h]
+  · have bounds : ¬ (-62135596800000000000 ≤ n ∧ n < 253402300800000000000) := by
+      simpa only [google.protobuf.Timestamp.inRange, Bool.and_eq_true, decide_eq_true_eq] using h
+    simp [timestampChecked, h, bounds]
+
+private theorem duration_checked (n : Int) :
+    (if google.protobuf.Duration.inRange n then
+      some (google.protobuf.Duration.ofTotalNanos n).toTotalNanos else none) =
+      durationChecked n := by
+  by_cases h : google.protobuf.Duration.inRange n = true
+  · have bounds := h
+    simp only [google.protobuf.Duration.inRange, Bool.and_eq_true, decide_eq_true_eq] at bounds
+    simp [durationChecked, h, bounds, duration_normalization n h]
+  · have bounds : ¬ (-9223372036854775808 ≤ n ∧ n < 9223372036854775808) := by
+      simpa only [google.protobuf.Duration.inRange, Bool.and_eq_true, decide_eq_true_eq] using h
+    simp [durationChecked, h, bounds]
+
+theorem timestamp_add_preserves (a : Cel.Timestamp) (b : Cel.Duration)
+    (ha : a.valid = true) (hb : b.valid = true) :
+    (if Cel.addOk a b then some (a + b).toTotalNanos else none) =
+      timestampAddDuration a.toTotalNanos b.toTotalNanos := by
+  change (if a.valid && b.valid && google.protobuf.Timestamp.inRange _ then _ else _) = _
+  simp only [ha, hb, Bool.true_and]
+  exact timestamp_checked _
+
+theorem timestamp_sub_preserves (a : Cel.Timestamp) (b : Cel.Duration)
+    (ha : a.valid = true) (hb : b.valid = true) :
+    (if Cel.subOk a b then some (a - b).toTotalNanos else none) =
+      timestampSubDuration a.toTotalNanos b.toTotalNanos := by
+  change (if a.valid && b.valid && google.protobuf.Timestamp.inRange _ then _ else _) = _
+  simp only [ha, hb, Bool.true_and]
+  exact timestamp_checked _
+
+theorem duration_add_timestamp_preserves (a : Cel.Duration) (b : Cel.Timestamp)
+    (ha : a.valid = true) (hb : b.valid = true) :
+    (if Cel.addOk a b then some (a + b).toTotalNanos else none) =
+      timestampAddDuration b.toTotalNanos a.toTotalNanos := by
+  change (if a.valid && b.valid && google.protobuf.Timestamp.inRange _ then _ else _) = _
+  simp only [ha, hb, Bool.true_and, Int.add_comm a.toTotalNanos b.toTotalNanos]
+  exact timestamp_checked _
+
+theorem timestamp_difference_preserves (a b : Cel.Timestamp)
+    (ha : a.valid = true) (hb : b.valid = true) :
+    (if Cel.subOk a b then some (a - b).toTotalNanos else none) =
+      timestampDifference a.toTotalNanos b.toTotalNanos := by
+  change (if a.valid && b.valid && google.protobuf.Duration.inRange _ then _ else _) = _
+  simp only [ha, hb, Bool.true_and]
+  exact duration_checked _
+
+theorem duration_add_preserves (a b : Cel.Duration)
+    (ha : a.valid = true) (hb : b.valid = true) :
+    (if Cel.addOk a b then some (a + b).toTotalNanos else none) =
+      durationAdd a.toTotalNanos b.toTotalNanos := by
+  change (if a.valid && b.valid && google.protobuf.Duration.inRange _ then _ else _) = _
+  simp only [ha, hb, Bool.true_and]
+  exact duration_checked _
+
+theorem duration_sub_preserves (a b : Cel.Duration)
+    (ha : a.valid = true) (hb : b.valid = true) :
+    (if Cel.subOk a b then some (a - b).toTotalNanos else none) =
+      durationSub a.toTotalNanos b.toTotalNanos := by
+  change (if a.valid && b.valid && google.protobuf.Duration.inRange _ then _ else _) = _
+  simp only [ha, hb, Bool.true_and]
+  exact duration_checked _
+
+theorem duration_neg_preserves (a : Cel.Duration) (ha : a.valid = true) :
+    (if Cel.negOk a then some (-a).toTotalNanos else none) = durationNeg a.toTotalNanos := by
+  change (if a.valid && google.protobuf.Duration.inRange _ then _ else _) = _
+  simp only [ha, Bool.true_and]
+  exact duration_checked _
+
+end Cel.Semantics.Time

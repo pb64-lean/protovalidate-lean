@@ -3,6 +3,7 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "celtolean",
     srcs = [
+        "certificate.go",
         "domain.go",
         "exports.go",
         "formatprobe.go",
@@ -10,6 +11,7 @@ go_library(
         "lean.go",
         "regexcheck.go",
         "regexprobe.go",
+        "source.go",
         "translate.go",
     ],
     importpath = "github.com/petersonbill64/protovalidate-lean/celtolean",
@@ -27,6 +29,7 @@ go_test(
     name = "celtolean_test",
     srcs = [
         "regexcheck_test.go",
+        "source_test.go",
         "translate_test.go",
     ],
     embed = [":celtolean"],

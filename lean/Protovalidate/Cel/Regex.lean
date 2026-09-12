@@ -16,7 +16,7 @@ Semantics: unanchored search (protovalidate's `matches` is RE2
 matching is linear in `|input| × |program|` and total.
 -/
 
-public section
+@[expose] public section
 
 namespace Cel.Regex
 
@@ -72,38 +72,38 @@ inductive Esc where
 suffix of the input it was given.  `Progress` additionally records strict
 consumption.  These witnesses are erased at runtime, but make every recursive
 call below visibly well-founded without an arbitrary fuel limit. -/
-private structure Parsed (α : Type) (input : List Char) where
+structure Parsed (α : Type) (input : List Char) where
   value : α
   rest : List Char
   suffix : rest <:+ input
 
-private structure Progress (α : Type) (input : List Char) extends Parsed α input where
+structure Progress (α : Type) (input : List Char) extends Parsed α input where
   shorter : rest.length < input.length
 
-private def suffixRefl (xs : List Char) : xs <:+ xs := ⟨[], rfl⟩
-private def suffixTail (x : Char) (xs : List Char) : xs <:+ x :: xs := ⟨[x], rfl⟩
+def suffixRefl (xs : List Char) : xs <:+ xs := ⟨[], rfl⟩
+def suffixTail (x : Char) (xs : List Char) : xs <:+ x :: xs := ⟨[x], rfl⟩
 
-private def Parsed.toPair (p : Parsed α input) : α × List Char := (p.value, p.rest)
+def Parsed.toPair (p : Parsed α input) : α × List Char := (p.value, p.rest)
 
-private def Parsed.weaken (p : Parsed α middle) (h : middle <:+ input) : Parsed α input :=
+def Parsed.weaken (p : Parsed α middle) (h : middle <:+ input) : Parsed α input :=
   { value := p.value, rest := p.rest, suffix := p.suffix.trans h }
 
-private def Progress.thenParsed (p : Progress α input) (q : Parsed β p.rest) :
+def Progress.thenParsed (p : Progress α input) (q : Parsed β p.rest) :
     Progress β input :=
   { value := q.value
     rest := q.rest
     suffix := q.suffix.trans p.suffix
     shorter := Nat.lt_of_le_of_lt q.suffix.length_le p.shorter }
 
-private def dropNonGreedy : (cs : List Char) → Parsed Unit cs
+def dropNonGreedy : (cs : List Char) → Parsed Unit cs
   | '?' :: rest => { value := (), rest, suffix := suffixTail '?' rest }
   | rest => { value := (), rest, suffix := suffixRefl rest }
 
-private def stripClassNegation : (cs : List Char) → Parsed Bool cs
+def stripClassNegation : (cs : List Char) → Parsed Bool cs
   | '^' :: rest => { value := true, rest, suffix := suffixTail '^' rest }
   | rest => { value := false, rest, suffix := suffixRefl rest }
 
-private def escapeCore : (cs : List Char) → Except String (Parsed Esc cs)
+def escapeCore : (cs : List Char) → Except String (Parsed Esc cs)
   | [] => .error "trailing backslash"
   | 'd' :: rest => .ok { value := .pred digitP, rest, suffix := suffixTail 'd' rest }
   | 'D' :: rest => .ok { value := .pred (!digitP ·), rest, suffix := suffixTail 'D' rest }
@@ -156,7 +156,7 @@ def escape (cs : List Char) : Except String (Esc × List Char) :=
   (escapeCore cs).map Parsed.toPair
 
 /-- Items of a character class; `first` admits `]` as a literal. -/
-private def classItemsCore : (cs : List Char) → (first : Bool) →
+def classItemsCore : (cs : List Char) → (first : Bool) →
     (acc : List (Char → Bool)) → Except String (Parsed (List (Char → Bool)) cs)
   | [], _, _ => .error "unterminated character class"
   | ']' :: rest, first, acc => do
@@ -273,7 +273,7 @@ def classRange (lo : Char) (cs : List Char) (acc : List (Char → Bool)) :
 
 /-- Parse the interior of a character class (after `[`), producing its
 predicate. -/
-private def parseClassCore (cs : List Char) :
+def parseClassCore (cs : List Char) :
     Except String (Parsed (Char → Bool) cs) := do
   let head := stripClassNegation cs
   let items ← classItemsCore head.rest true []
@@ -299,7 +299,7 @@ def optChain (a : Ast) : Nat → Ast
 def natOf (ds : List Char) : Nat :=
   ds.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0
 
-private def quantifyCore (a : Ast) : (cs : List Char) → Except String (Parsed Ast cs)
+def quantifyCore (a : Ast) : (cs : List Char) → Except String (Parsed Ast cs)
   | '*' :: rest => do
     let ng := dropNonGreedy rest
     have hlt : ng.rest.length < ('*' :: rest).length :=
@@ -377,7 +377,7 @@ def quantify (a : Ast) (cs : List Char) : Except String (Ast × List Char) :=
 
 mutual
 
-private def parseAltCore (cs : List Char) : Except String (Parsed Ast cs) := do
+def parseAltCore (cs : List Char) : Except String (Parsed Ast cs) := do
   let p ← parseConcatCore cs
   match hrest : p.rest with
   | '|' :: rest =>
@@ -396,7 +396,7 @@ private def parseAltCore (cs : List Char) : Except String (Parsed Ast cs) := do
   termination_by 4 * cs.length + 3
   decreasing_by all_goals first | assumption | omega
 
-private def parseConcatCore : (cs : List Char) → Except String (Parsed Ast cs)
+def parseConcatCore : (cs : List Char) → Except String (Parsed Ast cs)
   | [] => .ok { value := .epsilon, rest := [], suffix := suffixRefl [] }
   | '|' :: rest => .ok {
       value := .epsilon, rest := '|' :: rest, suffix := suffixRefl ('|' :: rest) }
@@ -416,14 +416,14 @@ private def parseConcatCore : (cs : List Char) → Except String (Parsed Ast cs)
   termination_by cs => 4 * cs.length + 2
   decreasing_by all_goals first | assumption | omega
 
-private def parseRepeatCore (cs : List Char) : Except String (Progress Ast cs) := do
+def parseRepeatCore (cs : List Char) : Except String (Progress Ast cs) := do
   let p ← parseAtomCore cs
   let q ← quantifyCore p.value p.rest
   pure (p.thenParsed q)
   termination_by 4 * cs.length + 1
   decreasing_by all_goals omega
 
-private def parseAtomCore : (cs : List Char) → Except String (Progress Ast cs)
+def parseAtomCore : (cs : List Char) → Except String (Progress Ast cs)
   | [] => .error "expected atom"
   | '(' :: rest => do
     let group ← (match rest with
@@ -504,13 +504,13 @@ end Parser
 
 /-! ## Compiler -/
 
-private def emit (i : Inst) : StateM Prog Nat := fun prog =>
+def emit (i : Inst) : StateM Prog Nat := fun prog =>
   (prog.size, prog.push i)
 
-private def patch (idx : Nat) (i : Inst) : StateM Prog Unit := fun prog =>
+def patch (idx : Nat) (i : Inst) : StateM Prog Unit := fun prog =>
   ((), prog.set! idx i)
 
-private def compileNode : Ast → Nat → StateM Prog Nat
+def compileNode : Ast → Nat → StateM Prog Nat
   | .epsilon, next => pure next
   | .char p, next => emit (.char p next)
   | .concat a b, next => do
@@ -557,10 +557,10 @@ def hasDone (prog : Prog) (set : Array Bool) : Bool :=
   (List.range prog.size).any fun pc =>
     set.getD pc false && (prog.getD pc (.split 0 0) matches .done)
 
-private def emptySet (n : Nat) : Array Bool :=
+def emptySet (n : Nat) : Array Bool :=
   (List.range n).foldl (fun a _ => a.push false) (Array.emptyWithCapacity n)
 
-private def step (prog : Prog) (entry len : Nat) : List Char → Nat → Array Bool → Bool
+def step (prog : Prog) (entry len : Nat) : List Char → Nat → Array Bool → Bool
   | [], _, _ => false
   | c :: rest, pos, set =>
     let fuel := prog.size + 1

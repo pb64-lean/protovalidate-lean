@@ -40,6 +40,13 @@ def expectId (r : Except Protovalidate.Violation α) (id : String) (label : Stri
     throw (IO.userError s!"{label}: expected {want}, got {got}")
 
 def main : IO Unit := do
+  expectId (Valid.SchemaEnumPresence.validate {}) "" "absent enum defaults"
+  expectId (Valid.SchemaEnumPresence.validate { optional_tier := some (.«Unknown.Value» 1) })
+    "enum.optional" "optional enum numeric value"
+  expectId (Valid.SchemaEnumPresence.validate { selection := some (.selected_tier (.«Unknown.Value» 1)) })
+    "enum.selected" "selected enum numeric value"
+  expectId (Valid.SchemaEnumPresence.validate { selection := some (.selected_tier .TIER_UNSPECIFIED) })
+    "" "present zero-valued enum"
   -- the valid product validates, unwraps required owner, and roundtrips
   let v ← match Valid.Product.validate goodProduct with
     | .ok v => pure v
@@ -56,8 +63,7 @@ def main : IO Unit := do
   expectId (Valid.Product.validate { goodProduct with stock := -1 }) "int32.gt_lt" "int range"
   -- descriptor-aware arithmetic: `this * 10000` is evaluated at CEL's 64-bit
   -- width, so an intermediate outside Int32 is not an overflow. stock = 300000
-  -- makes the product 3e9 (> Int32.maxValue) and must still pass; the
-  -- conservative 32-bit guard this replaces rejected it.
+  -- makes the product 3e9 (> Int32.maxValue) and must still pass.
   expectId (Valid.Product.validate { goodProduct with stock := 300000 }) "" "widened arithmetic in range"
   expectId (Valid.Product.validate { goodProduct with stock := 600000 }) "stock.reserved" "widened arithmetic out of range"
   expectId (Valid.Product.validate { goodProduct with price_cents := 0 }) "required" "required non-zero"
@@ -66,6 +72,7 @@ def main : IO Unit := do
   expectId (Valid.Product.validate { goodProduct with checksum := ByteArray.mk #[1, 2, 3, 4] }) "bytes.prefix" "bytes prefix"
   expectId (Valid.Product.validate { goodProduct with tier := .LEGACY }) "enum.not_in" "enum not_in"
   expectId (Valid.Product.validate { goodProduct with tier := .«Unknown.Value» 42 }) "enum.defined_only" "enum defined_only"
+  expectId (Valid.Product.validate { goodProduct with tier := .«Unknown.Value» 1 }) "" "enum rules observe numeric value"
   expectId (Valid.Product.validate { goodProduct with tier := .TIER_UNSPECIFIED }) "tier.assigned" "enum custom cel (as int)"
   expectId (Valid.Product.validate { goodProduct with tags := #[] }) "repeated.min_items" "min_items"
   expectId (Valid.Product.validate { goodProduct with tags := #["a"] }) "repeated.items" "items"
@@ -231,5 +238,79 @@ def main : IO Unit := do
     { order with created_at := some (Cel.Timestamp.mk 0 0) })
     "timestamp.gte" "created_at before 2000"
   expectId (shipping.v1.Valid.Order.validate order) "" "created_at absent"
+
+  let composition : catalog.v1.SchemaComposition := {}
+  let badChild : catalog.v1.SchemaChild := { positive := 0 }
+  let goodChild : catalog.v1.SchemaChild := { positive := 1 }
+  expectId (catalog.v1.Valid.SchemaComposition.validate composition) "" "schema absent fields"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with optional_positive := some 0 })
+    "int64.gt" "explicit presence does not ignore a present zero"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with child := some badChild })
+    "message" "local field CEL retains nested validation"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with children := ({} : Std.HashMap String catalog.v1.SchemaChild).insert "bad" badChild })
+    "map.values.message" "map message values are recursively validated"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with selection := some (.selected_child badChild) })
+    "message" "oneof local CEL retains nested validation"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with
+      ignored_child := some badChild
+      ignored_children := #[badChild]
+      ignored_map := ({} : Std.HashMap String catalog.v1.SchemaChild).insert "bad" badChild })
+    "" "IGNORE_ALWAYS suppresses all recursive validation"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with
+      child := some goodChild
+      children := ({} : Std.HashMap String catalog.v1.SchemaChild).insert "good" goodChild
+      selection := some (.selected_child goodChild)
+      precise_interval := 9007199254740992 })
+    "" "composed nested validation accepts valid children"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with precise_interval := 1 })
+    "int64.gt_lt" "large adjacent integer bounds reject outside values"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with zero_items := #[0, 1], zero_values := ({} : Std.HashMap String Int64).insert "zero" 0 })
+    "" "zero-valued items are ignored and item required is redundant"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with zero_items := #[0, -1] })
+    "repeated.items" "nonzero items still obey their constraints"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with enum_values := ({} : Std.HashMap String catalog.v1.Tier).insert "tier" .LEGACY })
+    "map.values" "map enum value rules use the value descriptor"
+  expectId (catalog.v1.Valid.SchemaComposition.validate
+    { composition with
+      ignored_item_rules := #[badChild]
+      ignored_value_rules := ({} : Std.HashMap String catalog.v1.SchemaChild).insert "bad" badChild })
+    "" "item IGNORE_ALWAYS suppresses recursive validation"
+  expectId (catalog.v1.Valid.SchemaMessageOneof.validate {})
+    "message.oneof" "required message oneof rejects no fields"
+  expectId (catalog.v1.Valid.SchemaMessageOneof.validate { text := "abc", numbers := #[1, 2] })
+    "message.oneof" "message oneof rejects multiple fields"
+  expectId (catalog.v1.Valid.SchemaMessageOneof.validate { text := "abc" })
+    "" "message oneof implicitly ignores unset container constraints"
+  expectId (catalog.v1.Valid.SchemaMessageOneof.validate { numbers := #[1, 2] })
+    "" "message oneof implicitly ignores unset scalar constraints"
+  expectId (catalog.v1.Valid.SchemaRequiredZero.validate {})
+    "required" "required precedes ignore-zero"
+
+  let floatZeros : catalog.v1.SchemaFloatZero := {
+    required_double := 1
+    required_float := 1
+    positive := #[Float.ofBits 0, Float.ofBits 0x8000000000000000, 1]
+    positive_float := #[Float32.ofBits 0, Float32.ofBits 0x80000000, 1]
+  }
+  expectId (catalog.v1.Valid.SchemaFloatZero.validate floatZeros)
+    "" "both IEEE zeros are ignored in scalar items"
+  expectId (catalog.v1.Valid.SchemaFloatZero.validate
+    { floatZeros with required_double := Float.ofBits 0x8000000000000000 })
+    "required" "negative double zero does not satisfy required"
+  expectId (catalog.v1.Valid.SchemaFloatZero.validate
+    { floatZeros with required_float := Float32.ofBits 0x80000000 })
+    "required" "negative float zero does not satisfy required"
+  expectId (catalog.v1.Valid.SchemaFloatZero.validate { floatZeros with positive := #[-1] })
+    "repeated.items" "nonzero double items retain their rules"
 
   IO.println "all inventory_valid assertions passed"

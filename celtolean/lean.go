@@ -2,10 +2,8 @@ package celtolean
 
 import (
 	"fmt"
-	"strconv"
+	"math"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // kind classifies the Lean type of a translated fragment. CEL is dynamically
@@ -95,6 +93,9 @@ type piece struct {
 	// guards are pending error side-conditions (bounds, overflow) not yet
 	// discharged; they propagate to enclosing fragments.
 	guards []guard
+	// falsehood describes successful false evaluation when negating text
+	// would also accept an evaluation error. It shares the pending guards.
+	falsehood *piece
 	// num is set for constant numeric expressions (Go-side range checking).
 	num *constNum
 	// nums holds the constant elements of a list/map literal, so `this in
@@ -104,8 +105,11 @@ type piece struct {
 	// (Options.PathAttrs); it drives literal range checking and the widening
 	// of 32-bit arithmetic to CEL's width. See domain.go.
 	dom *numDom
+	// sizeTerm marks a natural-valued container size before CEL arithmetic
+	// lifts it into the signed 64-bit value domain.
+	sizeTerm bool
 	// noArithErr marks operands whose CEL arithmetic cannot error (string/
-	// bytes/list/map literals, folded timestamp/duration constants, now):
+	// bytes/list/map literals):
 	// arithmetic on them is emitted unguarded.
 	noArithErr bool
 }
@@ -173,12 +177,8 @@ func leanString(s string) string {
 	return b.String()
 }
 
-// leanBytes renders a CEL bytes literal. Text-like payloads read naturally as
-// a string with .toUTF8; arbitrary bytes fall back to an explicit ByteArray.
+// leanBytes retains the exact octets of a CEL bytes literal.
 func leanBytes(data []byte) piece {
-	if utf8.Valid(data) && printableText(string(data)) {
-		return piece{text: leanString(string(data)) + ".toUTF8", prec: precAtom, kind: kTerm}
-	}
 	var b strings.Builder
 	b.WriteString("ByteArray.mk #[")
 	for i, x := range data {
@@ -191,23 +191,7 @@ func leanBytes(data []byte) piece {
 	return piece{text: b.String(), prec: precApp, kind: kTerm}
 }
 
-func printableText(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || !unicode.IsPrint(r) {
-			return false
-		}
-	}
-	return true
-}
-
-// leanFloat renders a CEL double literal in Lean-compatible scientific/decimal
-// notation, always keeping it visibly a float (so it elaborates via
-// OfScientific rather than as a polymorphic Nat literal).
+// leanFloat retains the exact CEL binary64 literal bits.
 func leanFloat(f float64) string {
-	s := strconv.FormatFloat(f, 'g', -1, 64)
-	s = strings.ReplaceAll(s, "e+", "e")
-	if !strings.ContainsAny(s, ".e") {
-		s += ".0"
-	}
-	return s
+	return fmt.Sprintf("(Float.ofBits 0x%016x)", math.Float64bits(f))
 }

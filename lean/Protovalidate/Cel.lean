@@ -3,6 +3,9 @@ module
 public import Protovalidate.Cel.Regex
 public import Protovalidate.Cel.Format
 public import Protovalidate.Cel.Time
+public import Protovalidate.Cel.Decimal
+public import Protovalidate.Cel.Numeric
+public import Protovalidate.Cel.Unique
 
 /-!
 Runtime shims backing the Lean expressions emitted by `cel2lean`.
@@ -31,6 +34,14 @@ def String.size (s : String) : Nat := s.length
 /-- CEL `size(list)` for `List` (repeated fields are `Array`, covered by core
 `Array.size`; this covers list results of intermediate expressions). -/
 def List.size (l : List α) : Nat := l.length
+
+instance : GetElem (Array α) Int64 α
+    (fun xs i => 0 ≤ i.toInt ∧ i.toInt.toNat < xs.size) where
+  getElem xs i h := xs[i.toInt.toNat]'h.2
+
+instance : GetElem (List α) Int64 α
+    (fun xs i => 0 ≤ i.toInt ∧ i.toInt.toNat < xs.length) where
+  getElem xs i h := xs[i.toInt.toNat]'h.2
 
 /-- CEL `unique()` as the proposition a Lean author would state: pairwise
 distinctness of the elements. Mirrors core `List.Nodup` for `Array`
@@ -101,9 +112,8 @@ instance : Contains ByteArray ByteArray where
 
 /-! ## Type conversions (CEL `int()`, `uint()`, `double()`, `bool()`)
 
-CEL's conversions error at runtime on overflow or malformed input; these total
-functions wrap (fixed-width conversions) or default (string parses), which is
-the usual price of embedding them in propositions. -/
+The value functions are total. Generated integer and Boolean conversions check
+definedness before using the value. -/
 
 class ToInt (α : Type u) where
   toInt : α → Int64
@@ -115,7 +125,34 @@ instance : ToInt Int32 := ⟨Int32.toInt64⟩
 instance : ToInt UInt32 := ⟨fun x => x.toUInt64.toInt64⟩
 instance : ToInt UInt64 := ⟨UInt64.toInt64⟩
 instance : ToInt Float := ⟨Float.toInt64⟩
-instance : ToInt String := ⟨fun s => (s.toInt? |>.map (Int64.ofInt)).getD 0⟩
+/-- Decimal signed integer syntax, including CEL's optional leading plus. -/
+def parseIntString? (s : String) : Option Int :=
+  match s.toList with
+  | '+' :: rest => (String.ofList rest).toNat?.map Int.ofNat
+  | _ => s.toInt?
+
+instance : ToInt String := ⟨fun s => (parseIntString? s |>.map (Int64.ofInt)).getD 0⟩
+
+/-- Definedness of CEL's conversion to a signed 64-bit integer. -/
+class IntConversionOk (α : Type u) where
+  valid : α → Bool
+
+def toIntOk [IntConversionOk α] (a : α) : Bool := IntConversionOk.valid a
+
+instance : IntConversionOk Int64 := ⟨fun _ => true⟩
+instance : IntConversionOk Int32 := ⟨fun _ => true⟩
+instance : IntConversionOk UInt32 := ⟨fun _ => true⟩
+instance : IntConversionOk UInt64 := ⟨fun x => x.toNat < 2 ^ 63⟩
+instance : IntConversionOk Float :=
+  ⟨fun x => !x.isNaN && !x.isInf && -9223372036854775808.0 < x && x < 9223372036854775808.0⟩
+instance : IntConversionOk String := ⟨fun s =>
+  (parseIntString? s).any fun n => -2 ^ 63 ≤ n && n < 2 ^ 63⟩
+
+/-- IEEE equality: NaN is unequal to every value, including itself. -/
+def floatEq (a b : Float) : Bool := a == b
+
+/-- An ordered CEL comparison is undefined when either operand is NaN. -/
+def floatOrderOk (a b : Float) : Bool := !a.isNaN && !b.isNaN
 
 class ToUInt (α : Type u) where
   toUInt : α → UInt64
@@ -127,6 +164,20 @@ instance : ToUInt UInt32 := ⟨UInt32.toUInt64⟩
 instance : ToUInt Int32 := ⟨fun x => x.toInt64.toUInt64⟩
 instance : ToUInt Int64 := ⟨Int64.toUInt64⟩
 instance : ToUInt Float := ⟨Float.toUInt64⟩
+instance : ToUInt String := ⟨fun s => (s.toNat?.map UInt64.ofNat).getD 0⟩
+
+class UIntConversionOk (α : Type u) where
+  valid : α → Bool
+
+def toUIntOk [UIntConversionOk α] (a : α) : Bool := UIntConversionOk.valid a
+
+instance : UIntConversionOk UInt64 := ⟨fun _ => true⟩
+instance : UIntConversionOk UInt32 := ⟨fun _ => true⟩
+instance : UIntConversionOk Int32 := ⟨fun x => 0 ≤ x⟩
+instance : UIntConversionOk Int64 := ⟨fun x => 0 ≤ x⟩
+instance : UIntConversionOk Float :=
+  ⟨fun x => !x.isNaN && !x.isInf && 0.0 ≤ x && x < 18446744073709551616.0⟩
+instance : UIntConversionOk String := ⟨fun s => s.toNat?.any (· < 2 ^ 64)⟩
 
 class ToDouble (α : Type u) where
   toDouble : α → Float
@@ -147,7 +198,37 @@ def toBool [ToBool α] (a : α) : Bool := ToBool.toBool a
 
 instance : ToBool Bool := ⟨id⟩
 instance : ToBool String :=
-  ⟨fun s => s == "1" || s == "t" || s == "true" || s == "TRUE" || s == "True"⟩
+  ⟨fun s => s == "1" || s == "t" || s == "T" || s == "true" || s == "TRUE" || s == "True"⟩
+
+class BoolConversionOk (α : Type u) where
+  valid : α → Bool
+
+def toBoolOk [BoolConversionOk α] (a : α) : Bool := BoolConversionOk.valid a
+
+instance : BoolConversionOk Bool := ⟨fun _ => true⟩
+instance : BoolConversionOk String := ⟨fun s =>
+  toBool s || s == "0" || s == "f" || s == "F" ||
+    s == "false" || s == "FALSE" || s == "False"⟩
+
+class StringConversion (α : Type u) where
+  value : α → String
+  valid : α → Bool := fun _ => true
+
+def toString [StringConversion α] (a : α) : String := StringConversion.value a
+def toStringOk [StringConversion α] (a : α) : Bool := StringConversion.valid a
+
+instance : StringConversion String where value := id
+instance : StringConversion Bool where value := ToString.toString
+instance : StringConversion Int32 where value := ToString.toString
+instance : StringConversion Int64 where value := ToString.toString
+instance : StringConversion UInt32 where value := ToString.toString
+instance : StringConversion UInt64 where value := ToString.toString
+instance : StringConversion Nat where value := ToString.toString
+instance : StringConversion Float where value := Decimal.formatFloat
+instance : StringConversion Float32 where value := fun a => Decimal.formatFloat a.toFloat
+instance : StringConversion ByteArray where
+  value a := (String.fromUTF8? a).getD ""
+  valid a := (String.fromUTF8? a).isSome
 
 /-! ## Arithmetic error side-conditions (CEL overflow semantics)
 
@@ -169,14 +250,17 @@ only reached where the generator could *not* resolve the operand's proto type
 to CEL's own width first (`x.toInt64`), so the guard picks the `Int64`/`UInt64`
 instance below and is CEL-exact. `Nat` (the type of `size()` results) cannot
 overflow in Lean, but its subtraction truncates at zero where CEL goes
-negative, hence `subOk := b ≤ a`. Division and modulo are unguarded: their
-Lean semantics on the fixed-width types already agree with CEL in-range. -/
+negative, hence `subOk := b ≤ a`. Division and modulo guard zero divisors and
+the signed minimum divided by minus one, including CEL's remainder overflow
+case. The value operations then use truncation toward zero. -/
 
 /-- Homogeneous arithmetic side-conditions for one operand type. -/
 class HomArithOk (α : Type u) where
   addOk : α → α → Bool := fun _ _ => true
   subOk : α → α → Bool := fun _ _ => true
   mulOk : α → α → Bool := fun _ _ => true
+  divOk : α → α → Bool := fun _ _ => true
+  modOk : α → α → Bool := fun _ _ => true
 
 /-- Deciding a guarded proposition `if h : g then P h else False` (the shape
 the translator emits for indexing bounds and arithmetic side-conditions):
@@ -196,11 +280,15 @@ class ArithOk (α : Type u) (β : Type v) where
   addOk : α → β → Bool := fun _ _ => true
   subOk : α → β → Bool := fun _ _ => true
   mulOk : α → β → Bool := fun _ _ => true
+  divOk : α → β → Bool := fun _ _ => true
+  modOk : α → β → Bool := fun _ _ => true
 
 @[default_instance] instance [HomArithOk α] : ArithOk α α where
   addOk := HomArithOk.addOk
   subOk := HomArithOk.subOk
   mulOk := HomArithOk.mulOk
+  divOk := HomArithOk.divOk
+  modOk := HomArithOk.modOk
 
 class NegOk (α : Type u) where
   negOk : α → Bool := fun _ => true
@@ -211,6 +299,10 @@ def addOk [ArithOk α β] (a : α) (b : β) : Bool := ArithOk.addOk a b
 def subOk [ArithOk α β] (a : α) (b : β) : Bool := ArithOk.subOk a b
 /-- CEL `a * b` evaluates without error. -/
 def mulOk [ArithOk α β] (a : α) (b : β) : Bool := ArithOk.mulOk a b
+/-- CEL integer division is defined (including its overflow check). -/
+def divOk [ArithOk α β] (a : α) (b : β) : Bool := ArithOk.divOk a b
+/-- CEL integer remainder is defined (including its overflow check). -/
+def modOk [ArithOk α β] (a : α) (b : β) : Bool := ArithOk.modOk a b
 /-- CEL `-a` evaluates without error. -/
 def negOk [NegOk α] (a : α) : Bool := NegOk.negOk a
 
@@ -224,6 +316,8 @@ instance : HomArithOk Int64 where
   addOk a b := int64Range (a.toInt + b.toInt)
   subOk a b := int64Range (a.toInt - b.toInt)
   mulOk a b := int64Range (a.toInt * b.toInt)
+  divOk a b := b != 0 && !(a == Int64.minValue && b == -1)
+  modOk a b := b != 0 && !(a == Int64.minValue && b == -1)
 
 instance : NegOk Int64 where
   negOk a := int64Range (-a.toInt)
@@ -232,6 +326,8 @@ instance : HomArithOk Int32 where
   addOk a b := int32Range (a.toInt + b.toInt)
   subOk a b := int32Range (a.toInt - b.toInt)
   mulOk a b := int32Range (a.toInt * b.toInt)
+  divOk a b := b != 0 && !(a == Int32.minValue && b == -1)
+  modOk a b := b != 0 && !(a == Int32.minValue && b == -1)
 
 instance : NegOk Int32 where
   negOk a := int32Range (-a.toInt)
@@ -240,16 +336,22 @@ instance : HomArithOk UInt64 where
   addOk a b := decide (a.toNat + b.toNat < 2 ^ 64)
   subOk a b := decide (b ≤ a)
   mulOk a b := decide (a.toNat * b.toNat < 2 ^ 64)
+  divOk _ b := b != 0
+  modOk _ b := b != 0
 
 instance : HomArithOk UInt32 where
   addOk a b := decide (a.toNat + b.toNat < 2 ^ 32)
   subOk a b := decide (b ≤ a)
   mulOk a b := decide (a.toNat * b.toNat < 2 ^ 32)
+  divOk _ b := b != 0
+  modOk _ b := b != 0
 
 /-- `Nat` results (`size()`): Lean `Nat` cannot overflow (and real sizes stay
 far below 2^63), but truncating subtraction must fail where CEL goes negative. -/
 instance : HomArithOk Nat where
   subOk a b := decide (b ≤ a)
+  divOk _ b := b != 0
+  modOk _ b := b != 0
 
 instance : HomArithOk Float := {}
 instance : NegOk Float := {}
@@ -260,13 +362,18 @@ instance : HomArithOk ByteArray := {}
 instance : HomArithOk (List α) := {}
 instance : HomArithOk (Array α) := {}
 
-/-- Timestamp/duration arithmetic is total in this model (`Cel.Time` computes
-in unbounded total nanoseconds); CEL's own range errors are out of scope. -/
-instance : HomArithOk Timestamp := {}
-instance : ArithOk Timestamp Duration := {}
-instance : ArithOk Duration Timestamp := {}
-instance : HomArithOk Duration := {}
-instance : NegOk Duration := {}
+instance : HomArithOk Timestamp where
+  subOk a b := a.valid && b.valid && google.protobuf.Duration.inRange (a.toTotalNanos - b.toTotalNanos)
+instance : ArithOk Timestamp Duration where
+  addOk a b := a.valid && b.valid && google.protobuf.Timestamp.inRange (a.toTotalNanos + b.toTotalNanos)
+  subOk a b := a.valid && b.valid && google.protobuf.Timestamp.inRange (a.toTotalNanos - b.toTotalNanos)
+instance : ArithOk Duration Timestamp where
+  addOk a b := a.valid && b.valid && google.protobuf.Timestamp.inRange (a.toTotalNanos + b.toTotalNanos)
+instance : HomArithOk Duration where
+  addOk a b := a.valid && b.valid && google.protobuf.Duration.inRange (a.toTotalNanos + b.toTotalNanos)
+  subOk a b := a.valid && b.valid && google.protobuf.Duration.inRange (a.toTotalNanos - b.toTotalNanos)
+instance : NegOk Duration where
+  negOk a := a.valid && google.protobuf.Duration.inRange (-a.toTotalNanos)
 
 end Cel
 

@@ -7,6 +7,7 @@ go_library(
         "emit.go",
         "generator.go",
         "pathattrs.go",
+        "schema.go",
         "service.go",
         "standard.go",
     ],
@@ -30,14 +31,19 @@ go_test(
     srcs = [
         "authz_test.go",
         "emit_test.go",
+        "standard_test.go",
     ],
     embed = [":leanvalidate"],
     deps = [
         "//gen/pb64/authz/v1:authz",
         "@build_buf_gen_go_bufbuild_protovalidate_protocolbuffers_go//buf/validate",
+        "@com_github_google_cel_go//cel:go_default_library",
+        "@com_github_google_cel_go//common/types:go_default_library",
         "@org_golang_google_protobuf//compiler/protogen",
         "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_google_protobuf//types/descriptorpb",
+        "@org_golang_google_protobuf//types/dynamicpb",
         "@org_golang_google_protobuf//types/pluginpb",
     ],
 )

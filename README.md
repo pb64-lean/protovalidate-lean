@@ -189,7 +189,7 @@ which downstream code can project and rewrite along without re-running any
 checks. `Test/PredSchemeTest.lean` keeps a hand-written mirror of the emission
 scheme compiling.
 
-Five exact-policy `lean_assurance_test` targets audit axiom closures at
+Exact-policy `lean_assurance_test` targets audit axiom closures at
 compile time (no `sorryAx`, standard axioms only), covering both the instances
 and the scheme they instantiate.  Each target also pins the definitional type
 of every principal theorem and the complete in-scope inventory of unsafe,
@@ -200,8 +200,8 @@ Additions *and removals* fail. Every generated example in the repo is audited:
 |---|---|
 | `//lean:runtime_assurance` | the generic `Decision` lemmas (`pred_of_toExcept_ok`, `toExcept_isOk`, `decodeThenValidate_sound`), the presence plumbing, `size_mapArray` — plus a scan of the whole `Protovalidate.Cel`/`Runtime` surface the generated propositions are stated over |
 | `//lean:format_laws_assurance` | the `Cel.Format` recognizer laws (see [format assurance](#format-assurance-what-the-battery-does-and-does-not-say)), headed by `ipv4Value?_lt` |
-| `//examples/shipping:shipping_valid_assurance` | `shipping.v1.Valid.{Order,Item}` (soundness, completeness, decode) and the validated `Order.payer_Type` sum |
-| `//examples/shipping:inventory_valid_assurance` | `catalog.v1.Valid.{Product,Payment}` and the `Payment.method_Type` sum (standard rules, enums, element rules, validated oneof) |
+| `//examples/shipping:shipping_valid_assurance` | `shipping.v1.Valid.{Order,Item}` source preservation, validator soundness/completeness, decode, and the validated `Order.payer_Type` sum |
+| `//examples/shipping:inventory_valid_assurance` | source preservation across scalar, optional, oneof, nested, repeated, and map examples; `Product`/`Payment` validator and decode laws |
 | `//examples/common:money_valid_assurance` | `common.v1.Valid.Money` — the cross-target embed, audited at its source |
 
 A repeated-message field's own rules are stated over the *validated* array
@@ -331,7 +331,7 @@ layer assembles `{ x : T // <emitted proposition> }` itself.
 | CEL | Lean | note |
 |---|---|---|
 | `&&` `\|\|` `!` | `∧` `∨` `¬` | Props; `&&`/`\|\|` chains flattened |
-| `==` `!=` | `=` `≠` | `↔` when an operand is itself propositional |
+| `==` `!=` | `=` `≠` | `↔` for propositional operands; descriptor-known floats use `Cel.floatEq` for IEEE NaN semantics |
 | `<` `<=` `>` `>=` | `<` `≤` `>` `≥` | |
 | `e in c` | `e ∈ c` | list/array/map-key membership |
 | `+ - * / %` | `+ - * / %` | `+` on strings/bytes/lists via `Add` shims; int/uint ops carry `Cel.addOk`-style overflow guards (see below) |
@@ -361,14 +361,22 @@ refinement after decoding.
 
 ### Semantic notes
 
-An erroring CEL rule is **not satisfied**; the translation encodes exactly
-that (error ⇒ the proposition is false), so the kernel can never prove a
-proposition whose CEL evaluation would have errored:
+An erroring CEL rule is **not satisfied**. Generated predicates enforce the
+definedness checks listed below. Boolean composition retains separate true
+and false predicates so errors can be absorbed by a deciding operand without
+becoming false values under negation. Source certificates relate emitted
+predicates to evaluation of the original CEL syntax.
 
-- **Integer division/modulo agree exactly with CEL.** grpc-lean maps proto
-  ints to fixed-width `Int32`/`Int64` etc., whose Lean `/`/`%` truncate toward
-  zero exactly like CEL's Go semantics. (Unbounded `Int` would not have
-  matched — it uses Euclidean conventions.)
+- **Integer division/modulo** carry `Cel.divOk`/`modOk` guards rejecting zero
+  divisors and signed-minimum/minus-one overflow. In the admitted range the
+  fixed-width operations truncate toward zero, matching CEL.
+- **`int()` conversions** carry `Cel.toIntOk` guards rejecting malformed decimal
+  strings, out-of-range integers, NaN, infinities, and out-of-range doubles.
+  Decimal strings accept optional signs. Descriptor-known protobuf floats
+  widen to double before conversion.
+- **`uint()` and `bool()` conversions** check their input domains. Unsigned
+  conversion rejects negative values and values above the 64-bit range;
+  Boolean string conversion accepts only the CEL Boolean spellings.
 - **Overflow**: CEL integer arithmetic is 64-bit and errors on overflow.
   Every translated `+`/`-`/`*`/unary `-` on error-capable types carries a
   `Cel.addOk`/`subOk`/`mulOk`/`negOk` side-condition computing the exact
@@ -385,10 +393,10 @@ proposition whose CEL evaluation would have errored:
   only values with no proto type at all (free identifiers) fall back to the
   operand's own Lean type, where `Int32`/`UInt32` operands demand the 32-bit
   range — conservatively stricter than CEL, sound but not exact.
-  `Nat` size arithmetic guards truncating subtraction. Constant arithmetic
-  folds and range-checks at generation time (an always-erroring rule is
-  rejected); concatenation and timestamp/duration arithmetic are total and
-  unguarded.
+  Size arithmetic checks that the size fits in signed 64 bits and then uses
+  `Int64`, including negative differences. Constant arithmetic
+  folds and range-checks at generation time. Timestamp and duration
+  arithmetic check the CEL range; concatenation is unguarded.
 - **Descriptor-aware numerics**: Lean silently wraps an out-of-range literal
   (`(3000000000 : Int32)` elaborates to `-1294967296`), so the plugin
   range-checks every numeric literal against the domain of the proto value it
@@ -412,19 +420,19 @@ proposition whose CEL evaluation would have errored:
 - **Indexing**: CEL errors on an out-of-range index or missing map key, so
   `l[i]` / `m['k']` translate to `(l[i]?).get h` under a pending
   `(l[i]?).isSome` guard rather than a panicking `l[i]!`. Guards discharge at
-  exactly the boundaries CEL's error absorption allows (`&&`/`||` operands,
-  ternary branches, `all`/`exists` bodies — in positive polarity); in
-  error-strict or negated contexts they float outward and close at the root,
-  so `!x[0] > 5` on an empty array is *false*, matching CEL's error. The few
+  separately for successful true and successful false evaluation. Negation
+  swaps those predicates; an error satisfies neither. Boolean equality
+  requires two successful values, and conditionals evaluate only the
+  selected branch. The few
   shapes with no sound discharge point (index proofs inside
-  `exists_one`/`map`/`filter` bodies or negated quantifier bodies) are
+  `exists_one`/`map`/`filter` bodies) are
   source-located generation errors.
 - **Enums work as ints**: the plugin resolves every `this` path against the
   descriptors, so enum-typed values (field rules, message-rule leaves,
   repeated/map element rules) render through the generated enum's `.toInt32`
   view, matching CEL's enum-as-int semantics — including enum values a
   comprehension binds or indexing reaches (`this.tier_history[0] >= 1`), under
-  the index guard. Standard enum rules keep their constructor-test form.
+  the index guard. Standard enum rules also compare numeric observations.
 - **Map selection sugar works**: `this.labels.priority` becomes guarded key
   indexing (missing key ⇒ false, CEL's error), and `has(this.labels.priority)`
   becomes key presence — at any path depth.
@@ -446,22 +454,87 @@ proposition whose CEL evaluation would have errored:
   `string(e)` uses `toString`, whose formatting may diverge from CEL's for
   floats.
 
+### Checked CEL fragment
+
+`celtolean.Certify` emits a kernel-checked equivalence between the generated
+predicate and `Cel.Source.accepts (Cel.Source.eval native depth environment ast)`.
+The syntax tree contains the original operators, literals, selections, and
+comprehensions. The evaluator distinguishes a successful false result from
+an evaluation error.
+
+The checked operation bridges cover:
+
+- Boolean composition, negation, conditionals, checked integer arithmetic,
+  numeric comparisons, IEEE double arithmetic, and scalar conversions;
+- strings, bytes, bounded sizes, literal-pattern regex matching, and the
+  supported format predicates;
+- homogeneous sequences, checked indexing, scalar membership and uniqueness,
+  `all`, `exists`, sequence `map`/`filter`, and `exists_one`;
+- map construction, keyed lookup, presence, membership, size, `all`, and
+  `exists`;
+- descriptor-backed field selection and presence, including nested optional
+  and oneof fields, enum numeric observations, and protobuf defaults;
+- timestamp/duration parsing and ordering, with an explicit observation of
+  `now`.
+
+Map construction carries an entry-permutation witness. Lookup, membership,
+size, and quantified predicates use proved order-independent observations.
+Ordered map-to-sequence transformations are outside this fragment.
+Whole-container/message equality, sequence concatenation, and timestamp or
+duration arithmetic and formatting also lack compiler bridges. A missing
+bridge fails generation or Lean certificate elaboration; it does not produce
+a preservation theorem.
+
+CEL parsing, descriptor ingestion, and serialization of the original syntax
+remain input boundaries. Native IEEE operations, recognizers, parsing,
+formatting, clock access, descriptor default lookup, and native enum-default
+numeric observations have named scalar or descriptor contracts in the theorem
+parameters. No contract asserts agreement
+for an entire rule. Proof modules are imported at the meta stage by generated
+runtime modules.
+
+Standard timestamp and duration bounds compare total nanoseconds. Their
+schema correspondence applies to the native observations in the theorem;
+it does not supply a global well-formedness assumption for WKT values.
+
+`//cmd/sourcecert:certificates_assurance` checks arbitrary-input certificates
+and audits their dependencies and selected exact statements. Compiled
+differential cases in `//Test:semantic_corpus_test` separately exercise the
+emitted runtime predicates against CEL-Go.
+
+### Checked schema fragment
+
+For arbitrary base messages, generated `M.schema_preserves` proves
+`M.ValidPred b ↔ M.schemaRules.Accepts native (M.schemaValue b)`.
+`schemaRules` retains the original field descriptors, standard annotations,
+and CEL syntax. Its serializer reads those inputs independently of predicate
+lowering. Descriptor ingestion and direct annotation serialization remain
+input boundaries; the theorem checks the resulting observation.
+
+The fragment covers scalar bounds and membership, strings, bytes, enums,
+timestamp/duration bounds, required and optional presence, ignore policies,
+oneofs, nested messages, repeated elements, and map keys and values. CEL rules
+use the checked fragment above. Recursive validated types and unsupported
+standard annotations are rejected during generation.
+
+`M.validate_source_sound` and `M.validate_source_complete` connect the
+executable validator to this source meaning under the named native contracts.
+These guarantees concern decoded message observations, not protobuf decoding
+correctness.
+
 ## Codegen semantics and limitations
 
 - Field rules apply to `this` = the field value: whole array/map for
   repeated/map fields, the unwrapped value for explicit-presence fields
   (checked only when present, matching protovalidate).
-- Message rules may reference sibling fields (`this.f`) with CEL's value
-  semantics, to any depth: heads go through generated per-field view
-  functions (`(Order.featuredD featured)` — base-typed, default instance
-  when unset), intermediate hops select the base codegen's `<field>D`
-  getters (every non-final hop of a CEL path is message-typed), and final
-  selects stay plain. `this.featured.dims.weight_grams <= 50000` lands as
-  `(Order.featuredD featured).dimsD.weight_grams ≤ 50000`; `this.tracking`
-  over an optional scalar reads as `(tracking.getD "")`. Refined plain
+- Message rules may reference sibling fields (`this.f`) and nested paths
+  with CEL's value semantics. Optional heads use generated base-value views;
+  nested paths use descriptor-derived storage matches and presence guards.
+  Missing message ancestors yield the terminal field's protobuf default.
+  `this.tracking` over an optional scalar reads as `(tracking.getD "")`. Refined plain
   fields become `f.val`, so the Prop states exactly what the structure
   carries. `has(this.f)` follows CEL's proto presence semantics per field: `isSome` for explicit presence, non-default for implicit scalars
-  (`!f.isEmpty`, `f != 0`, non-zero enum case), non-empty for repeated/map,
+  (`!f.isEmpty`, `f != 0`, non-zero enum number), non-empty for repeated/map,
   a case test (`o.any (· matches .member _)`, or `o matches .member _` for
   required oneofs) for oneof members, and `true` for `required` fields —
   so a message rule like `has(this.refund_iban) ? has(this.iban) : true`
@@ -470,14 +543,8 @@ proposition whose CEL evaluation would have errored:
   `<member>_or_default` accessors (returning the base payload, the member
   type's zero value when the case is inactive): `this.iban.startsWith('DE')`
   on a required oneof lands as `method.iban_or_default.startsWith "DE"`.
-  Paths through *nested* oneof members work too: base messages carry
-  generated member getters (`m.iban` / `m.ibanD`, value-or-default), so
-  `this.payment.store_credit_product.sku != 'banned'` lands as
-  `(Order.paymentD payment).store_credit_productD.sku ≠ "banned"`. Nested
-  `has()` delegates to generated `has_<field>`/`has_<member>` predicates
-  encoding CEL's per-category semantics (case tests, `isSome`, non-empty,
-  non-default), so `has(this.payment.cash_note) ? … : true` lands as
-  `(Order.paymentD payment).has_cash_note → …`.
+  Nested `has()` combines ancestor presence with the terminal field's case,
+  `isSome`, non-empty, or non-default test.
 - Oneofs with constrained members generate a **validated sum type** whose
   constructors carry the refined payloads:
   `| iban : { x : String // x.size ≥ 15 ∧ x.size ≤ 34 } → Payment.method_Type`,
@@ -687,15 +754,13 @@ bazel test //...     # Go golden tests, corpus compile test, e2e runtime test
   each case outside the supported slice has a generator or runtime blocker
   recorded in `Conformance/corpus_registry.tsv`.
 - Predefined user-extension rules, the `(?i)` and `\b` regex constructs, and
-  evaluation-time-dependent rules such as `timestamp.lt_now` and `within`
-  are unsupported. `Cel.now` has no validation-time interpretation in a
-  refinement.
+  evaluation-time-dependent standard rules such as `timestamp.lt_now`,
+  `timestamp.gt_now`, and `within` are unsupported. CEL `now` has an explicit
+  clock observation in source certificates; emitted predicates use `Cel.now`.
 - Some translations are sound but conservative or rejected at generation
   time:
   - free identifiers carry no descriptor type, so their literals are
     unchecked and their 32-bit guards use the operand's Lean domain;
-  - error absorption under negation (`!(err && false)`) translates to
-    failure;
   - index proofs inside `exists_one`/`map`/`filter` bodies and negated
     quantifier bodies have no sound discharge point and are rejected.
 - No formal relation connects `Protovalidate.Cel.Regex` to RE2 beyond the

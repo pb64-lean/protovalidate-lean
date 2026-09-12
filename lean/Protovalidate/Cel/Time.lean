@@ -20,8 +20,8 @@ structures is not decidable (they carry an unknown-field map), so prefer
 
 `cel2lean` folds literal `timestamp('...')`/`duration('...')` arguments into
 `.mk` constants at codegen time; the parsers here back the non-literal
-runtime path (`Cel.timestamp`/`Cel.duration`, defaulting to zero on invalid
-input) and can be used directly via the `Option`-returning variants.
+runtime path. Generated expressions check parsing success before using the
+timestamp or duration value.
 -/
 
 @[expose] public section
@@ -49,6 +49,13 @@ namespace google.protobuf
 def Timestamp.toTotalNanos (t : Timestamp) : Int :=
   t.seconds.toInt * 1000000000 + t.nanos.toInt
 
+def Timestamp.valid (t : Timestamp) : Bool :=
+  -62135596800 ≤ t.seconds.toInt && t.seconds.toInt ≤ 253402300799 &&
+    0 ≤ t.nanos.toInt && t.nanos.toInt < 1000000000
+
+def Timestamp.inRange (nanos : Int) : Bool :=
+  -62135596800000000000 ≤ nanos && nanos < 253402300800000000000
+
 /-- Seconds floored, nanos normalized into `[0, 10^9)` (protobuf convention). -/
 def Timestamp.ofTotalNanos (n : Int) : Timestamp :=
   { seconds := Int64.ofInt (n / 1000000000), nanos := Int32.ofInt (n % 1000000000) }
@@ -65,6 +72,15 @@ instance : BEq Timestamp := ⟨fun a b => a.toTotalNanos == b.toTotalNanos⟩
 
 def Duration.toTotalNanos (d : Duration) : Int :=
   d.seconds.toInt * 1000000000 + d.nanos.toInt
+
+def Duration.inRange (nanos : Int) : Bool :=
+  -9223372036854775808 ≤ nanos && nanos < 9223372036854775808
+
+def Duration.valid (d : Duration) : Bool :=
+  Duration.inRange d.toTotalNanos &&
+    -1000000000 < d.nanos.toInt && d.nanos.toInt < 1000000000 &&
+    (d.seconds.toInt = 0 || d.nanos.toInt = 0 ||
+      (d.seconds.toInt < 0) == (d.nanos.toInt < 0))
 
 /-- Seconds truncated toward zero, nanos with the same sign (protobuf
 convention). -/
@@ -158,13 +174,13 @@ def takeFraction (cs : List Char) : Option (Nat × List Char) :=
 
 def offset? (cs : List Char) : Option Int := do
   match cs with
-  | ['Z'] | ['z'] => some 0
+  | ['Z'] => some 0
   | sign :: rest =>
     let signum : Int ← if sign == '+' then some 1 else if sign == '-' then some (-1) else none
     let (h, rest) ← takeDigits rest 2
     let rest ← expect rest ':'
     let (mi, rest) ← takeDigits rest 2
-    if !rest.isEmpty || h > 23 || mi > 59 then none
+    if !rest.isEmpty || h > 24 || mi > 60 then none
     else some (signum * (Int.ofNat h * 3600 + Int.ofNat mi * 60))
   | [] => none
 
@@ -173,6 +189,7 @@ def durationUnitNanos (cs : List Char) : Option (Nat × List Char) :=
   | 'n' :: 's' :: rest => some (1, rest)
   | 'u' :: 's' :: rest => some (1000, rest)
   | 'µ' :: 's' :: rest => some (1000, rest)
+  | 'μ' :: 's' :: rest => some (1000, rest)
   | 'm' :: 's' :: rest => some (1000000, rest)
   | 'm' :: rest => some (60000000000, rest)
   | 's' :: rest => some (1000000000, rest)
@@ -191,15 +208,17 @@ def Timestamp.parse? (s : String) : Option Timestamp := do
   let cs ← expect cs '-'
   let (d, cs) ← takeDigits cs 2
   let cs ← match cs with
-    | c :: rest => if c == 'T' || c == 't' then pure rest else none
-    | [] => none
-  let (h, cs) ← takeDigits cs 2
+    | 'T' :: rest => pure rest
+    | _ => none
+  let (h, cs) ← match cs with
+    | _ :: ':' :: _ => takeDigits cs 1
+    | _ => takeDigits cs 2
   let cs ← expect cs ':'
   let (mi, cs) ← takeDigits cs 2
   let cs ← expect cs ':'
   let (sec, cs) ← takeDigits cs 2
   let (nanos, cs) ← match cs with
-    | '.' :: rest => takeFraction rest
+    | '.' :: rest | ',' :: rest => takeFraction rest
     | _ => some (0, cs)
   let off ← offset? cs
   if mo < 1 || mo > 12 || d < 1 || d > daysInMonth y mo || h > 23 || mi > 59 || sec > 59 then
@@ -207,11 +226,14 @@ def Timestamp.parse? (s : String) : Option Timestamp := do
   else
     let days := daysFromCivil (Int.ofNat y) mo d
     let secs := days * 86400 + Int.ofNat h * 3600 + Int.ofNat mi * 60 + Int.ofNat sec - off
-    some { seconds := Int64.ofInt secs, nanos := Int32.ofInt (Int.ofNat nanos) }
+    if secs < -62135596800 || secs > 253402300799 then none
+    else some { seconds := Int64.ofInt secs, nanos := Int32.ofInt (Int.ofNat nanos) }
 
 /-- CEL `timestamp(string)`. Invalid input maps to the zero timestamp (the
 total-function embedding; prefer `Timestamp.parse?` when failure matters). -/
 def timestamp (s : String) : Timestamp := (Timestamp.parse? s).getD default
+
+def timestampOk (s : String) : Bool := (Timestamp.parse? s).isSome
 
 open Time.Internal in
 /-- Parse a CEL/Go duration string (`"1h2m3.5s"`, `"-300ms"`, ...). -/
@@ -221,6 +243,7 @@ def Duration.parse? (s : String) : Option Duration := do
     | '-' :: rest => (true, rest)
     | '+' :: rest => (false, rest)
     | _ => (false, cs)
+  if cs == ['0'] then some default else
   if cs.isEmpty then none else
   let rec segments (cs : List Char) (acc : Nat) (fuel : Nat) : Option Nat := do
     match fuel with
@@ -228,7 +251,6 @@ def Duration.parse? (s : String) : Option Duration := do
     | fuel + 1 =>
       if cs.isEmpty then some acc else
       let ds := cs.takeWhile Char.isDigit
-      if ds.isEmpty then none else
       let whole := ds.foldl (fun a c => a * 10 + (c.toNat - 48)) 0
       let cs := cs.drop ds.length
       let (fracDigits, cs) := match cs with
@@ -236,16 +258,21 @@ def Duration.parse? (s : String) : Option Duration := do
           let fs := rest.takeWhile Char.isDigit
           (fs, rest.drop fs.length)
         | _ => ([], cs)
+      if ds.isEmpty && fracDigits.isEmpty then none else
       let (unit, cs) ← durationUnitNanos cs
       let fracValue := fracDigits.foldl (fun a c => a * 10 + (c.toNat - 48)) 0
       let fracNanos := fracValue * unit / 10 ^ fracDigits.length
       segments cs (acc + whole * unit + fracNanos) fuel
   let total ← segments cs 0 (cs.length + 1)
   let n : Int := if neg then -(Int.ofNat total) else Int.ofNat total
-  some (google.protobuf.Duration.ofTotalNanos n)
+  if google.protobuf.Duration.inRange n then
+    some (google.protobuf.Duration.ofTotalNanos n)
+  else none
 
 /-- CEL `duration(string)`. Invalid input maps to the zero duration. -/
 def duration (s : String) : Duration := (Duration.parse? s).getD default
+
+def durationOk (s : String) : Bool := (Duration.parse? s).isSome
 
 /-- protovalidate's `now` variable. A refinement mentioning `now` is
 evaluation-time dependent; the codegen layer decides whether such constraints

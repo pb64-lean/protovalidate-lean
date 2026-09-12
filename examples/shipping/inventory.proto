@@ -107,3 +107,111 @@ message Payment {
     expression: "has(this.email_to) ? this.email_to.isEmail() : true"
   };
 }
+
+message SchemaChild {
+  int64 positive = 1 [(buf.validate.field).int64.gt = 0];
+}
+
+message SchemaComposition {
+  optional int64 optional_positive = 1 [
+    (buf.validate.field).int64.gt = 0,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  SchemaChild child = 2 [(buf.validate.field).cel = {
+    id: "child.local", expression: "true"
+  }];
+  map<string, SchemaChild> children = 3;
+  SchemaChild ignored_child = 4 [(buf.validate.field).ignore = IGNORE_ALWAYS];
+  repeated SchemaChild ignored_children = 5 [(buf.validate.field).ignore = IGNORE_ALWAYS];
+  map<string, SchemaChild> ignored_map = 6 [(buf.validate.field).ignore = IGNORE_ALWAYS];
+  int64 precise_interval = 7 [(buf.validate.field).int64 = {
+    gte: 9007199254740992, lte: 9007199254740993
+  }, (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE];
+  oneof selection {
+    SchemaChild selected_child = 8 [(buf.validate.field).cel = {
+      id: "selected.local", expression: "true"
+    }];
+    string selected_text = 9;
+  }
+  repeated int64 zero_items = 10 [(buf.validate.field).repeated.items = {
+    int64: { gt: 0 }, ignore: IGNORE_IF_ZERO_VALUE, required: true
+  }];
+  map<string, Tier> enum_values = 11 [(buf.validate.field).map.values.enum = {
+    defined_only: true, not_in: [3]
+  }];
+  repeated SchemaChild ignored_item_rules = 12 [(buf.validate.field).repeated = {
+    max_items: 2, items: { ignore: IGNORE_ALWAYS }
+  }];
+  map<string, SchemaChild> ignored_value_rules = 13 [(buf.validate.field).map = {
+    max_pairs: 2, values: { ignore: IGNORE_ALWAYS }
+  }];
+  map<string, int64> zero_values = 14 [(buf.validate.field).map.values = {
+    int64: { gt: 0 }, ignore: IGNORE_IF_ZERO_VALUE
+  }];
+}
+
+message SchemaMessageOneof {
+  option (buf.validate.message).oneof = { fields: ["text", "numbers"], required: true };
+  string text = 1 [(buf.validate.field).string.min_len = 3];
+  repeated int64 numbers = 2 [(buf.validate.field).repeated.min_items = 2];
+}
+
+message SchemaRequiredZero {
+  int64 value = 1 [(buf.validate.field).required = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE];
+}
+
+message SchemaFloatZero {
+  double required_double = 1 [(buf.validate.field).required = true];
+  float required_float = 2 [(buf.validate.field).required = true];
+  repeated double positive = 3 [(buf.validate.field).repeated.items = {
+    ignore: IGNORE_IF_ZERO_VALUE, double: { gt: 0 }
+  }];
+  repeated float positive_float = 4 [(buf.validate.field).repeated.items = {
+    ignore: IGNORE_IF_ZERO_VALUE, float: { gt: 0 }
+  }];
+}
+
+message SchemaScalarPresence {
+  optional int64 count = 1 [(buf.validate.field).int64.gt = 0,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE];
+  optional string label = 2 [(buf.validate.field).required = true,
+    (buf.validate.field).string.min_len = 2];
+}
+
+message SchemaEnumPresence {
+  option (buf.validate.message).cel = {
+    id: "enum.optional", expression: "this.optional_tier != 1"
+  };
+  option (buf.validate.message).cel = {
+    id: "enum.selected", expression: "has(this.selected_tier) ? this.selected_tier != 1 : true"
+  };
+  optional Tier optional_tier = 1;
+  oneof selection {
+    Tier selected_tier = 2;
+    string selected_text = 3;
+  }
+}
+
+message SchemaCollectionItems {
+  repeated int64 positive = 1 [(buf.validate.field).repeated.items.cel = {
+    id: "positive.item", expression: "this > 0"
+  }];
+  map<string, int64> counts = 2 [(buf.validate.field).map = {
+    keys: { cel: { id: "count.key", expression: "this.size() > 0" } },
+    values: { cel: { id: "count.value", expression: "this >= 0" } }
+  }];
+  repeated double readings = 3 [(buf.validate.field).repeated.unique = true];
+}
+
+message SchemaRecursiveValue {
+  SchemaRecursiveValue next = 1;
+  repeated SchemaRecursiveValue children = 2;
+  map<string, SchemaRecursiveValue> named = 3;
+}
+
+message SchemaRecursiveObservation {
+  SchemaRecursiveValue value = 1 [(buf.validate.field).cel = {
+    id: "recursive.children", expression: "this.children.size() <= 2"
+  }];
+}

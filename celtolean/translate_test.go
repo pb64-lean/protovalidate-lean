@@ -14,20 +14,20 @@ func TestTranslate(t *testing.T) {
 		warnings int
 	}{
 		// -- protovalidate documentation-style constraints --------------------
-		{"string_max_len", `this.size() <= 100`, `x.size ≤ 100`, "prop", 0},
+		{"string_max_len", `this.size() <= 100`, `(if h : x.size < 9223372036854775808 then x.size ≤ 100 else False)`, "prop", 0},
 		{"int_range", `this >= 1 && this <= 100`, `x ≥ 1 ∧ x ≤ 100`, "prop", 0},
 		{"starts_with", `this.startsWith('foo')`, `x.startsWith "foo"`, "bool", 0},
 		{"not_contains", `!this.contains('forbidden')`, `¬Cel.contains x "forbidden"`, "prop", 0},
 		{"regex", `this.matches('^[a-z0-9]+$')`, `Cel.regexMatch x "^[a-z0-9]+$"`, "bool", 0},
 		{"empty_or_email", `this == '' || this.isEmail()`, `x = "" ∨ x.isEmail`, "prop", 0},
 		{"all_positive", `this.all(item, item.quantity > 0)`, `∀ item ∈ x, item.quantity > 0`, "prop", 0},
-		{"enum_like_in", `this in [1, 2, 3]`, `x ∈ #[1, 2, 3]`, "prop", 0},
-		{"global_size", `size(this) > 0`, `x.size > 0`, "prop", 0},
+		{"enum_like_in", `this in [1, 2, 3]`, `Cel.containsBy (fun a b => a == b) x (Cel.toList #[1, 2, 3])`, "bool", 0},
+		{"global_size", `size(this) > 0`, `(if h : x.size < 9223372036854775808 then x.size > 0 else False)`, "prop", 0},
 		{"presence", `has(this.tracking_number)`, `x.has_tracking_number`, "bool", 0},
 		{"presence_nested", `has(this.a.b)`, `x.aD.has_b`, "bool", 0},
 		{"presence_deep", `has(this.a.b.c)`, `x.aD.bD.has_c`, "bool", 0},
-		{"cents", `(this.price % 100) == 0`, `x.price % 100 = 0`, "prop", 0},
-		{"float_range", `this.discount >= 0.0 && this.discount <= 1.0`, `x.discount ≥ 0.0 ∧ x.discount ≤ 1.0`, "prop", 0},
+		{"cents", `(this.price % 100) == 0`, `(if h : Cel.modOk x.price 100 then x.price % 100 = 0 else False)`, "prop", 0},
+		{"float_range", `this.discount >= 0.0 && this.discount <= 1.0`, `(if h : Cel.floatOrderOk x.discount (Float.ofBits 0x0000000000000000) then x.discount ≥ (Float.ofBits 0x0000000000000000) else False) ∧ (if h_1 : Cel.floatOrderOk x.discount (Float.ofBits 0x3ff0000000000000) then x.discount ≤ (Float.ofBits 0x3ff0000000000000) else False)`, "prop", 0},
 		{"field_compare", `this.end_time > this.start_time`, `x.end_time > x.start_time`, "prop", 0},
 
 		// -- ternary folding ---------------------------------------------------
@@ -45,12 +45,12 @@ func TestTranslate(t *testing.T) {
 		{"uint_literal", `this != 0u`, `x ≠ 0`, "prop", 0},
 		{"hex_literal", `this == 0x7B`, `x = 123`, "prop", 0},
 		{"neg_bounds", `-1 <= this && this <= 1`, `-1 ≤ x ∧ x ≤ 1`, "prop", 0},
-		{"neg_float", `this >= -90.0 && this <= 90.0`, `x ≥ -90.0 ∧ x ≤ 90.0`, "prop", 0},
-		{"float_int_valued", `this < 1.5e3`, `x < 1500.0`, "prop", 0},
-		{"float_small", `this < 1e-5`, `x < 1e-05`, "prop", 0},
+		{"neg_float", `this >= -90.0 && this <= 90.0`, `(if h : Cel.floatOrderOk x (Float.ofBits 0xc056800000000000) then x ≥ (Float.ofBits 0xc056800000000000) else False) ∧ (if h_1 : Cel.floatOrderOk x (Float.ofBits 0x4056800000000000) then x ≤ (Float.ofBits 0x4056800000000000) else False)`, "prop", 0},
+		{"float_int_valued", `this < 1.5e3`, `(if h : Cel.floatOrderOk x (Float.ofBits 0x4097700000000000) then x < (Float.ofBits 0x4097700000000000) else False)`, "prop", 0},
+		{"float_small", `this < 1e-5`, `(if h : Cel.floatOrderOk x (Float.ofBits 0x3ee4f8b588e368f1) then x < (Float.ofBits 0x3ee4f8b588e368f1) else False)`, "prop", 0},
 		{"string_escapes", "this.contains(\"say \\\"hi\\\"\\n\")", `Cel.contains x "say \"hi\"\n"`, "bool", 0},
 		{"string_unicode", `this.contains('é')`, `Cel.contains x "é"`, "bool", 0},
-		{"bytes_text", `this == b'foo'`, `x = "foo".toUTF8`, "prop", 0},
+		{"bytes_text", `this == b'foo'`, `x = ByteArray.mk #[0x66, 0x6f, 0x6f]`, "prop", 0},
 		{"bytes_raw", `this == b'\xff\x00'`, `x = ByteArray.mk #[0xff, 0x00]`, "prop", 0},
 		{"null_compare", `this != null`, `x ≠ none`, "prop", 0},
 		{"bool_field_eq", `this.a == this.b`, `x.a = x.b`, "prop", 0},
@@ -64,33 +64,33 @@ func TestTranslate(t *testing.T) {
 		{"arith", `this * 2 + 1 <= 100`,
 			`(if h : Cel.mulOk x 2 then if h_1 : Cel.addOk (x * 2) 1 then x * 2 + 1 ≤ 100 else False else False)`, "prop", 0},
 		{"arith_assoc", `this - (this / 2) * 2 == this % 2`,
-			`(if h : Cel.mulOk (x / 2) 2 then if h_1 : Cel.subOk x (x / 2 * 2) then x - x / 2 * 2 = x % 2 else False else False)`, "prop", 0},
+			`(if h : Cel.divOk x 2 then if h_1 : Cel.mulOk (x / 2) 2 then if h_2 : Cel.subOk x (x / 2 * 2) then if h_3 : Cel.modOk x 2 then x - x / 2 * 2 = x % 2 else False else False else False else False)`, "prop", 0},
 		{"sub_reassoc", `this - (this - 1) == 1`,
 			`(if h : Cel.subOk x 1 then if h_1 : Cel.subOk x (x - 1) then x - (x - 1) = 1 else False else False)`, "prop", 0},
 		{"concat", `this + '!' == 'hi!'`, `x + "!" = "hi!"`, "prop", 0},
 		{"bool_of_bools_iff", `!this.a == this.b`, `¬x.a ↔ x.b`, "prop", 0},
 		{"index", `this[0] > 5`, `(if h : (x[0]?).isSome then (x[0]?).get h > 5 else False)`, "prop", 0},
-		{"map_key_in", `'k' in this.labels`, `"k" ∈ x.labels`, "prop", 0},
+		{"map_key_in", `'k' in this.labels`, `Cel.containsBy (fun a b => a == b) "k" (Cel.toList x.labels)`, "bool", 0},
 		{"map_index", `this.labels['env'] == 'prod'`,
 			`(if h : (x.labels["env"]?).isSome then (x.labels["env"]?).get h = "prod" else False)`, "prop", 0},
 
 		// -- macros --------------------------------------------------------------
-		{"exists", `this.exists(v, v in [1, 2])`, `∃ v ∈ x, v ∈ #[1, 2]`, "prop", 0},
+		{"exists", `this.exists(v, v in [1, 2])`, `∃ v ∈ x, Cel.containsBy (fun a b => a == b) v (Cel.toList #[1, 2])`, "prop", 0},
 		{"exists_one", `this.exists_one(i, i > 0)`, `x.countP (fun i => decide (i > 0)) = 1`, "prop", 0},
 		{"nested_all", `this.all(a, a.all(b, b > 0))`, `∀ a ∈ x, ∀ b ∈ a, b > 0`, "prop", 0},
 		{"map_macro_eq", `this.map(v, v * 2) == [2, 4]`,
 			`(if h_1 : (∀ v ∈ x, Cel.mulOk v 2) then x.map (fun v => v * 2) = #[2, 4] else False)`, "prop", 0},
 		{"map_filter_macro", `this.map(v, v > 0, v * 2).size() > 0`,
-			`(if h_1 : (∀ v ∈ x, Cel.mulOk v 2) then ((x.filter (fun v => decide (v > 0))).map (fun v => v * 2)).size > 0 else False)`, "prop", 0},
+			`(if h_1 : (∀ v ∈ x, decide (v > 0) → Cel.mulOk v 2) then if h_2 : ((x.filter (fun v => decide (v > 0))).map (fun v => v * 2)).size < 9223372036854775808 then ((x.filter (fun v => decide (v > 0))).map (fun v => v * 2)).size > 0 else False else False)`, "prop", 0},
 		{"filter_size", `this.filter(i, i > 0).size() == this.size()`,
-			`(x.filter (fun i => decide (i > 0))).size = x.size`, "prop", 0},
+			`(if h : (x.filter (fun i => decide (i > 0))).size < 9223372036854775808 then if h_1 : x.size < 9223372036854775808 then (x.filter (fun i => decide (i > 0))).size = x.size else False else False)`, "prop", 0},
 		{"map_then_exists", `this.map(s, s.size()).exists(n, n > 10)`,
-			`∃ n ∈ x.map (fun s => s.size), n > 10`, "prop", 0},
+			`(if h_1 : (∀ s ∈ x, s.size < 9223372036854775808) then ∃ n ∈ x.map (fun s => s.size), n > 10 else False)`, "prop", 0},
 		{"all_over_bool_atom", `this.all(s, s.startsWith('a'))`, `∀ s ∈ x, s.startsWith "a"`, "prop", 0},
 
 		// -- protovalidate extension functions -------------------------------------
-		{"unique", `this.unique()`, `x.Nodup`, "prop", 0},
-		{"is_nan", `this.isNan() || this >= 0.0`, `x.isNaN ∨ x ≥ 0.0`, "prop", 0},
+		{"unique", `this.unique()`, `Cel.uniqueBy (fun a b => a == b) (Cel.toList x)`, "prop", 0},
+		{"is_nan", `this.isNan() || this >= 0.0`, `x.isNaN ∨ (if h : Cel.floatOrderOk x (Float.ofBits 0x0000000000000000) then x ≥ (Float.ofBits 0x0000000000000000) else False)`, "prop", 0},
 		{"is_inf_sign", `!this.isInf(1)`, `¬x.isInfSign 1`, "prop", 0},
 		{"is_ip_v4", `this.isIp(4)`, `x.isIp 4`, "bool", 0},
 		{"is_ip_prefix_strict", `this.isIpPrefix(true)`, `x.isIpPrefix (strict := true)`, "bool", 0},
@@ -99,8 +99,8 @@ func TestTranslate(t *testing.T) {
 		{"hostname", `this.isHostname()`, `x.isHostname`, "bool", 0},
 
 		// -- conversions and misc ----------------------------------------------------
-		{"to_int", `int(this) < 100`, `Cel.toInt x < 100`, "prop", 0},
-		{"to_string", `string(this.id) == 'a'`, `toString x.id = "a"`, "prop", 0},
+		{"to_int", `int(this) < 100`, `(if h : Cel.toIntOk x then Cel.toInt x < 100 else False)`, "prop", 0},
+		{"to_string", `string(this.id) == 'a'`, `(if h : Cel.toStringOk x.id then Cel.toString x.id = "a" else False)`, "prop", 0},
 		{"string_lt", `this < 'zzz'`, `x < "zzz"`, "prop", 0},
 		{"dyn_passthrough", `dyn(this) == 1`, `x = 1`, "prop", 0},
 		{"timestamp_folded", `this < timestamp('2030-01-01T00:00:00Z')`,
@@ -112,18 +112,18 @@ func TestTranslate(t *testing.T) {
 		{"duration_negative", `this <= duration('-1.5s')`,
 			`x ≤ Cel.Duration.mk (-1) (-500000000)`, "prop", 0},
 		{"ts_arith", `now - this <= duration('24h')`,
-			`Cel.now - x ≤ Cel.Duration.mk 86400 0`, "prop", 1},
+			`(if h : Cel.subOk Cel.now x then Cel.now - x ≤ Cel.Duration.mk 86400 0 else False)`, "prop", 1},
 		{"now", `this < now`, `x < Cel.now`, "prop", 1},
 		{"presence_or", `has(this.a) || has(this.b)`, `x.has_a ∨ x.has_b`, "prop", 0},
 		{"map_literal", `this in {'a': 1, 'b': 2}`,
-			`x ∈ Std.HashMap.ofList [("a", 1), ("b", 2)]`, "prop", 0},
+			`Cel.containsBy (fun a b => a == b) x (Cel.toList (Std.HashMap.ofList [("a", 1), ("b", 2)]))`, "bool", 0},
 		{"keyword_fields", `this.end > this.from`, `x.«end» > x.«from»`, "prop", 0},
 		{"deep_chain", `this.a.b.c == 1`, `x.aD.bD.c = 1`, "prop", 0},
 		{"deep_final_message", `this.a.b != null`, `x.aD.b ≠ none`, "prop", 0},
 		{"deep_then_index", `this.a.items[0].c > 0`,
 			`(if h : (x.aD.items[0]?).isSome then ((x.aD.items[0]?).get h).c > 0 else False)`, "prop", 0},
-		{"deep_then_macro", `this.a.tags.all(t, t.size() > 0)`, `∀ t ∈ x.aD.tags, t.size > 0`, "prop", 0},
-		{"free_ident", `min_len <= this.size()`, `min_len ≤ x.size`, "prop", 1},
+		{"deep_then_macro", `this.a.tags.all(t, t.size() > 0)`, `∀ t ∈ x.aD.tags, (if h : t.size < 9223372036854775808 then t.size > 0 else False)`, "prop", 0},
+		{"free_ident", `min_len <= this.size()`, `(if h : x.size < 9223372036854775808 then min_len ≤ x.size else False)`, "prop", 1},
 
 		// -- CEL error semantics: guarded indexing and arithmetic ---------------
 		// An out-of-range index / overflow errors in CEL, and an erroring rule
@@ -131,31 +131,33 @@ func TestTranslate(t *testing.T) {
 		{"index_negated", `!(this[0] > 5)`,
 			`(if h : (x[0]?).isSome then ¬(x[0]?).get h > 5 else False)`, "prop", 0},
 		{"index_conjunct", `this[0] > 5 && this.size() == 1`,
-			`(if h : (x[0]?).isSome then (x[0]?).get h > 5 else False) ∧ x.size = 1`, "prop", 0},
+			`(if h : (x[0]?).isSome then (x[0]?).get h > 5 else False) ∧ (if h_1 : x.size < 9223372036854775808 then x.size = 1 else False)`, "prop", 0},
 		{"index_disjunct_absorbs", `this[0] > 5 || true`,
 			`(if h : (x[0]?).isSome then (x[0]?).get h > 5 else False) ∨ True`, "prop", 0},
-		{"index_not_conjunction_floats", `!(this[0] > 5 && this.size() == 1)`,
-			`(if h : (x[0]?).isSome then ¬((x[0]?).get h > 5 ∧ x.size = 1) else False)`, "prop", 0},
-		{"index_in_implication_cond_floats", `this[0] > 5 ? this.size() == 1 : true`,
-			`(if h : (x[0]?).isSome then (x[0]?).get h > 5 → x.size = 1 else False)`, "prop", 0},
+		{"index_not_conjunction_absorbs", `!(this[0] > 5 && this.size() == 1)`,
+			`(if h : (x[0]?).isSome then ¬(x[0]?).get h > 5 else False) ∨ (if h_1 : x.size < 9223372036854775808 then ¬x.size = 1 else False)`, "prop", 0},
+		{"index_in_implication_condition", `this[0] > 5 ? this.size() == 1 : true`,
+			`(if h : (x[0]?).isSome then (x[0]?).get h > 5 else False) ∧ (if h_1 : x.size < 9223372036854775808 then x.size = 1 else False) ∨ (if h : (x[0]?).isSome then ¬(x[0]?).get h > 5 else False) ∧ True`, "prop", 0},
 		{"index_in_implication_branch", `this.size() == 1 ? this[0] > 5 : true`,
-			`x.size = 1 → (if h : (x[0]?).isSome then (x[0]?).get h > 5 else False)`, "prop", 0},
+			`(if h : x.size < 9223372036854775808 then x.size = 1 else False) ∧ (if h_1 : (x[0]?).isSome then (x[0]?).get h_1 > 5 else False) ∨ (if h : x.size < 9223372036854775808 then ¬x.size = 1 else False) ∧ True`, "prop", 0},
 		{"nested_index", `this[this[0]] == 1`,
 			`(if h : (x[0]?).isSome then if h_1 : (x[(x[0]?).get h]?).isSome then (x[(x[0]?).get h]?).get h_1 = 1 else False else False)`,
 			"prop", 0},
 		{"all_body_index", `this.all(i, this[0] <= i)`,
 			`∀ i ∈ x, (if h : (x[0]?).isSome then (x[0]?).get h ≤ i else False)`, "prop", 0},
+		{"index_in_negated_all", `!this.all(v, this[0] < v)`,
+			`∃ v ∈ x, (if h : (x[0]?).isSome then ¬(x[0]?).get h < v else False)`, "prop", 0},
 		{"neg_guarded", `-this < 0`, `(if h : Cel.negOk x then -x < 0 else False)`, "prop", 0},
 		{"neg_literal_plain", `this < -1 + 2`, `x < -1 + 2`, "prop", 0},
 		{"uint_sub_guarded", `this - 1u >= 0u`,
 			`(if h : Cel.subOk x 1 then x - 1 ≥ 0 else False)`, "prop", 0},
 		{"size_arith_guarded", `this.size() - 1 <= 10`,
-			`(if h : Cel.subOk x.size 1 then x.size - 1 ≤ 10 else False)`, "prop", 0},
+			`(if h : x.size < 9223372036854775808 then if h_1 : Cel.subOk (Int64.ofNat x.size) 1 then Int64.ofNat x.size - 1 ≤ 10 else False else False)`, "prop", 0},
 		{"concat_unguarded", `this + 'a' + 'b' == 'ab'`, `x + "a" + "b" = "ab"`, "prop", 0},
 		{"list_concat_unguarded", `this + [1] == [2, 1]`, `x + #[1] = #[2, 1]`, "prop", 0},
 		{"const_arith_folds", `this == 2 + 3 * 4`, `x = 2 + 3 * 4`, "prop", 0},
-		{"time_arith_unguarded", `now - this <= duration('24h')`,
-			`Cel.now - x ≤ Cel.Duration.mk 86400 0`, "prop", 1},
+		{"time_arith_guarded", `now - this <= duration('24h')`,
+			`(if h : Cel.subOk Cel.now x then Cel.now - x ≤ Cel.Duration.mk 86400 0 else False)`, "prop", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -187,7 +189,7 @@ func TestVarCollision(t *testing.T) {
 	if got.Var != "x_1" {
 		t.Errorf("Var = %q, want x_1", got.Var)
 	}
-	if want := `∀ x ∈ x_1, x < x_1.size`; got.Lean != want {
+	if want := `∀ x ∈ x_1, (if h : x_1.size < 9223372036854775808 then x < x_1.size else False)`; got.Lean != want {
 		t.Errorf("got %s, want %s", got.Lean, want)
 	}
 }
@@ -212,7 +214,7 @@ func TestDottedVar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `b.name.size ≤ 10 ∧ b.name.startsWith "a"`; got.Lean != want {
+	if want := `(if h : b.name.size < 9223372036854775808 then b.name.size ≤ 10 else False) ∧ b.name.startsWith "a"`; got.Lean != want {
 		t.Errorf("got %s, want %s", got.Lean, want)
 	}
 
@@ -223,7 +225,7 @@ func TestDottedVar(t *testing.T) {
 	// The CEL variable b shadows every b inside the body (CEL scoping), so the
 	// renamed binder must be used for body references too — and the fixed
 	// substitution b.items must stay untouched.
-	if want := `∀ b_1 ∈ b.items, b_1 < b_1.size`; got.Lean != want {
+	if want := `∀ b_1 ∈ b.items, (if h : b_1.size < 9223372036854775808 then b_1 < b_1.size else False)`; got.Lean != want {
 		t.Errorf("got %s, want %s", got.Lean, want)
 	}
 }
@@ -308,7 +310,7 @@ func TestCustomVar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `s.size ≤ 10`; got.Lean != want {
+	if want := `(if h : s.size < 9223372036854775808 then s.size ≤ 10 else False)`; got.Lean != want {
 		t.Errorf("got %s, want %s", got.Lean, want)
 	}
 }
@@ -413,7 +415,8 @@ func TestNumericDomainWidening(t *testing.T) {
 		// as CEL does.
 		{"int32_wide_intermediate", map[string]PathAttr{"": PathInt32}, `this + 3000000000 > 0`,
 			`(if h : Cel.addOk x.toInt64 3000000000 then x.toInt64 + 3000000000 > 0 else False)`},
-		{"int32_div", map[string]PathAttr{"": PathInt32}, `this / 2 == 1`, `x.toInt64 / 2 = 1`},
+		{"int32_div", map[string]PathAttr{"": PathInt32}, `this / 2 == 1`,
+			`(if h : Cel.divOk x.toInt64 2 then x.toInt64 / 2 = 1 else False)`},
 		{"int32_neg", map[string]PathAttr{"": PathInt32}, `-this < 0`,
 			`(if h : Cel.negOk x.toInt64 then -x.toInt64 < 0 else False)`},
 		{"uint32_sub", map[string]PathAttr{"": PathUInt32}, `this - 1u >= 0u`,
@@ -430,15 +433,15 @@ func TestNumericDomainWidening(t *testing.T) {
 		// on them at double precision, and a double literal generally has no
 		// exact Float32 counterpart.
 		{"float_widen_arith", map[string]PathAttr{"": PathFloat}, `this * 2.0 < 5.0`,
-			`(if h : Cel.mulOk x.toFloat 2.0 then x.toFloat * 2.0 < 5.0 else False)`},
+			`(if h : Cel.mulOk x.toFloat (Float.ofBits 0x4000000000000000) then if h_1 : Cel.floatOrderOk (x.toFloat * (Float.ofBits 0x4000000000000000)) (Float.ofBits 0x4014000000000000) then x.toFloat * (Float.ofBits 0x4000000000000000) < (Float.ofBits 0x4014000000000000) else False else False)`},
 		{"float_widen_compare", map[string]PathAttr{"": PathFloat}, `this <= 1.1`,
-			`x.toFloat ≤ 1.1`},
+			`(if h : Cel.floatOrderOk x.toFloat (Float.ofBits 0x3ff199999999999a) then x.toFloat ≤ (Float.ofBits 0x3ff199999999999a) else False)`},
 		// The literal is beyond Float32's finite range but an ordinary double:
 		// widened, the comparison is exactly CEL's.
 		{"float_widen_magnitude", map[string]PathAttr{"": PathFloat}, `this < 1e40`,
-			`x.toFloat < 1e40`},
+			`(if h : Cel.floatOrderOk x.toFloat (Float.ofBits 0x483d6329f1c35ca5) then x.toFloat < (Float.ofBits 0x483d6329f1c35ca5) else False)`},
 		// double fields are already at CEL's width.
-		{"double_plain", map[string]PathAttr{"": PathDouble}, `this <= 1.1`, `x ≤ 1.1`},
+		{"double_plain", map[string]PathAttr{"": PathDouble}, `this <= 1.1`, `(if h : Cel.floatOrderOk x (Float.ofBits 0x3ff199999999999a) then x ≤ (Float.ofBits 0x3ff199999999999a) else False)`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -465,8 +468,8 @@ func TestNumericDomainWidening(t *testing.T) {
 	mixed := []struct{ cel, want string }{
 		{`this.small < this.big`, `small.toInt64 < big`},
 		{`this.big == this.small`, `big = small.toInt64`},
-		{`this.f < this.d`, `f.toFloat < d`},
-		{`this.d == this.f`, `d = f.toFloat`},
+		{`this.f < this.d`, `(if h : Cel.floatOrderOk f.toFloat d then f.toFloat < d else False)`},
+		{`this.d == this.f`, `Cel.floatEq d f.toFloat`},
 		{`this.small + 1 > this.big`,
 			`(if h : Cel.addOk small.toInt64 1 then small.toInt64 + 1 > big else False)`},
 		{`this.n * 2u > 100u`,
@@ -583,6 +586,33 @@ func TestRegexGate(t *testing.T) {
 	}
 }
 
+func TestMessageNullComparison(t *testing.T) {
+	for _, test := range []struct{ expression, want string }{
+		{`this.a == null`, `False`},
+		{`null != this.a`, `True`},
+		{`this.a.b != null`, `True`},
+	} {
+		result, err := Translate(test.expression, Options{PathAttrs: map[string]PathAttr{
+			"a": PathMessage, "a.b": PathMessage,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Lean != test.want {
+			t.Errorf("%s: got %s, want %s", test.expression, result.Lean, test.want)
+		}
+	}
+	result, err := Translate(`this[0] != null`, Options{PathAttrs: map[string]PathAttr{
+		IndexElem(""): PathMessage,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Lean, "isSome") || !strings.Contains(result.Lean, "then True else False") {
+		t.Errorf("indexed message comparison dropped definedness: %s", result.Lean)
+	}
+}
+
 func TestTranslateErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -599,7 +629,6 @@ func TestTranslateErrors(t *testing.T) {
 		{"const_overflow", `this == 9223372036854775807 + 1`, "overflows int64"},
 		{"const_underflow", `this == 1u - 2u`, "overflows uint64"},
 		{"index_in_filter_body", `this.filter(v, this[v] > 0).size() == 0`, "inside a filter() body"},
-		{"index_in_negated_all", `!this.all(v, this[0] < v)`, "under a negation"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

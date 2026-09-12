@@ -11,20 +11,849 @@ load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_library")
 
 package(default_visibility = ["//visibility:public"])
 
+lean_library(
+    name = "protovalidate_source_map_observation",
+    srcs = ["Protovalidate/Cel/SourceMapObservation.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_map_laws"],
+)
+
+lean_library(
+    name = "protovalidate_schema_float_zero_laws",
+    srcs = ["Protovalidate/Schema/FloatZeroLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_schema_floating_laws"],
+)
+
+lean_assurance_test(
+    name = "schema_float_zero_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "Protovalidate.Cel",
+        "Protovalidate.Schema",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Protovalidate.Schema.double_equal_zero_bits": "∀ (bits : UInt64), (Cel.Source.Primitives.doubleNumber bits).equal (Cel.Source.Primitives.doubleNumber 0) = decide (bits.toNat % 9223372036854775808 = 0)",
+        "Protovalidate.Schema.float_isZero": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : Float), Protovalidate.Schema.IsZero (Cel.Source.reflect value) ↔ Cel.floatEq value (Float.ofBits 0) = true",
+        "Protovalidate.Schema.float32_isZero": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : Float32), Protovalidate.Schema.IsZero (Cel.Source.reflect value) ↔ Cel.floatEq value.toFloat (Float.ofBits 0) = true",
+    },
+    principal_theorems = [
+        "Protovalidate.Schema.double_equal_zero_bits",
+        "Protovalidate.Schema.float_isZero",
+        "Protovalidate.Schema.float32_isZero",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_schema_float_zero_laws"],
+)
+
+lean_library(
+    name = "protovalidate_schema_time_laws",
+    srcs = ["Protovalidate/Schema/TimeLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_cel"],
+)
+
+lean_library(
+    name = "protovalidate_schema_construction_laws",
+    srcs = ["Protovalidate/Schema/ConstructionLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_runtime",
+        ":protovalidate_source_value",
+    ],
+)
+
+lean_assurance_test(
+    name = "schema_adapter_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = ["Cel.Source.instReprValue.repr"],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Protovalidate.Schema.subtypeOption_value": "∀ {α : Type _} {p : α → Prop} (value : Option α) (valid : ∀ item, value = some item → p item), (Protovalidate.subtypeOption value valid).map Subtype.val = value",
+        "Protovalidate.Schema.subtypeRequired_value": "∀ {α : Type _} {p : α → Prop} (value : Option α) (present : value.isSome) (valid : ∀ item, value = some item → p item), some (Protovalidate.subtypeRequired value present valid).val = value",
+        "Protovalidate.Schema.getSome_value": "∀ {α : Type _} (value : Option α) (present : value.isSome), some (Protovalidate.getSome value present) = value",
+        "Protovalidate.Schema.mapRequired_selected": "∀ {α β : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (present : value.isSome) (valid : ∀ item, value = some item → p item) (item : α) (selected : value = some item), Protovalidate.mapRequired value make present valid = make item (valid item selected)",
+        "Protovalidate.Schema.mapOption_selected": "∀ {α β : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (valid : ∀ item, value = some item → p item) (item : α) (selected : value = some item), Protovalidate.mapOption value make valid = some (make item (valid item selected))",
+        "Protovalidate.Schema.mapOption_absent": "∀ {α β : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (valid : ∀ item, value = some item → p item) (absent : value = none), Protovalidate.mapOption value make valid = none",
+        "Protovalidate.Schema.mapOption_observe": "∀ {α β γ : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (valid : ∀ item, value = some item → p item) (observe : β → γ) (original : α → γ), (∀ item proof, observe (make item proof) = original item) → (Protovalidate.mapOption value make valid).map observe = value.map original",
+        "Protovalidate.Schema.mapRequired_observe": "∀ {α β γ : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (present : value.isSome) (valid : ∀ item, value = some item → p item) (observe : β → γ) (original : α → γ), (∀ item proof, observe (make item proof) = original item) → some (observe (Protovalidate.mapRequired value make present valid)) = value.map original",
+        "Protovalidate.Schema.mapArray_observe": "∀ {α β γ : Type _} {p : α → Prop} (values : Array α) (make : (item : α) → p item → β) (valid : ∀ item ∈ values, p item) (observe : β → γ) (original : α → γ), (∀ item proof, observe (make item proof) = original item) → (Protovalidate.mapArray values make valid).map observe = values.map original",
+        "Protovalidate.Schema.mapArray_reflect": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] {p : α → Prop} (values : Array α) (make : (item : α) → p item → β) (valid : ∀ item ∈ values, p item), (∀ item proof, Cel.Source.reflect (make item proof) = Cel.Source.reflect item) → Cel.Source.reflect (Protovalidate.mapArray values make valid) = Cel.Source.reflect values",
+        "Protovalidate.Schema.mapArray_observe_list": "∀ {α β γ : Type _} {p : α → Prop} (values : Array α) (make : (item : α) → p item → β) (valid : ∀ item ∈ values, p item) (observe : β → γ) (original : α → γ), (∀ item proof, observe (make item proof) = original item) → (Protovalidate.mapArray values make valid).toList.map observe = values.toList.map original",
+        "Protovalidate.Schema.mapOption_presence": "∀ {α β : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (valid : ∀ item, value = some item → p item), (Protovalidate.mapOption value make valid).isSome = value.isSome",
+        "Protovalidate.Schema.mapOption_contents": "∀ {α : Type _} {β : Type _} {γ : Sort _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (valid : ∀ item, value = some item → p item) (forget : β → α) (observe : α → γ) (empty : γ), (∀ item proof, observe (forget (make item proof)) = observe item) → ((match (generalizing := false) (Protovalidate.mapOption value make valid).map forget with | some item => observe item | none => empty) : γ) = (match (generalizing := false) value with | some item => observe item | none => empty)",
+        "Protovalidate.Schema.mapRequired_contents": "∀ {α β γ : Type _} {p : α → Prop} (value : Option α) (make : (item : α) → p item → β) (present : value.isSome) (valid : ∀ item, value = some item → p item) (forget : β → α) (observe : α → γ) (empty : γ), (∀ item proof, observe (forget (make item proof)) = observe item) → observe (forget (Protovalidate.mapRequired value make present valid)) = (match (generalizing := false) value with | some item => observe item | none => empty)",
+        "Protovalidate.Schema.timestamp_equal": "∀ (a b : Cel.Timestamp), (a == b) = (a.toTotalNanos == b.toTotalNanos)",
+        "Protovalidate.Schema.timestamp_less": "∀ (a b : Cel.Timestamp), (a < b) ↔ a.toTotalNanos < b.toTotalNanos",
+        "Protovalidate.Schema.timestamp_lessEqual": "∀ (a b : Cel.Timestamp), (a ≤ b) ↔ a.toTotalNanos ≤ b.toTotalNanos",
+        "Protovalidate.Schema.timestamp_constant": "∀ (seconds : Int64) (nanos : Int32), (Cel.Timestamp.mk seconds nanos).toTotalNanos = seconds.toInt * 1000000000 + nanos.toInt",
+        "Protovalidate.Schema.duration_equal": "∀ (a b : Cel.Duration), (a == b) = (a.toTotalNanos == b.toTotalNanos)",
+        "Protovalidate.Schema.duration_less": "∀ (a b : Cel.Duration), (a < b) ↔ a.toTotalNanos < b.toTotalNanos",
+        "Protovalidate.Schema.duration_lessEqual": "∀ (a b : Cel.Duration), (a ≤ b) ↔ a.toTotalNanos ≤ b.toTotalNanos",
+        "Protovalidate.Schema.duration_constant": "∀ (seconds : Int64) (nanos : Int32), (Cel.Duration.mk seconds nanos).toTotalNanos = seconds.toInt * 1000000000 + nanos.toInt",
+    },
+    principal_theorems = [
+        "Protovalidate.Schema.subtypeOption_value",
+        "Protovalidate.Schema.subtypeRequired_value",
+        "Protovalidate.Schema.getSome_value",
+        "Protovalidate.Schema.mapRequired_selected",
+        "Protovalidate.Schema.mapOption_selected",
+        "Protovalidate.Schema.mapOption_absent",
+        "Protovalidate.Schema.mapOption_observe",
+        "Protovalidate.Schema.mapRequired_observe",
+        "Protovalidate.Schema.mapArray_observe",
+        "Protovalidate.Schema.mapArray_reflect",
+        "Protovalidate.Schema.mapArray_observe_list",
+        "Protovalidate.Schema.mapOption_presence",
+        "Protovalidate.Schema.mapOption_contents",
+        "Protovalidate.Schema.mapRequired_contents",
+        "Protovalidate.Schema.timestamp_equal",
+        "Protovalidate.Schema.timestamp_less",
+        "Protovalidate.Schema.timestamp_lessEqual",
+        "Protovalidate.Schema.timestamp_constant",
+        "Protovalidate.Schema.duration_equal",
+        "Protovalidate.Schema.duration_less",
+        "Protovalidate.Schema.duration_lessEqual",
+        "Protovalidate.Schema.duration_constant",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [
+        ":protovalidate_schema_construction_laws",
+        ":protovalidate_schema_time_laws",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_source_map_laws",
+    srcs = ["Protovalidate/Cel/SourceMapLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_collection_laws"],
+)
+
+lean_library(
+    name = "protovalidate_source_compiler_time",
+    srcs = ["Protovalidate/Cel/SourceCompilerTime.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_compiler_laws"],
+)
+
+lean_library(
+    name = "protovalidate_source_compiler_formats",
+    srcs = ["Protovalidate/Cel/SourceCompilerFormats.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_schema_recognizers",
+        ":protovalidate_source_compiler_laws",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_source_collection_laws",
+    srcs = ["Protovalidate/Cel/SourceCollectionLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_source_compiler_numeric",
+        ":protovalidate_source_unique_laws",
+    ],
+)
+
+lean_assurance_test(
+    name = "schema_floating_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "Protovalidate.Cel",
+        "Protovalidate.Schema",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Protovalidate.Schema.double_equal": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), (Protovalidate.Schema.Primitives.ofCel native).doubleOrder.equal a.toBits b.toBits = Cel.floatEq a b",
+        "Protovalidate.Schema.double_less": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), (Protovalidate.Schema.Primitives.ofCel native).doubleOrder.less a.toBits b.toBits = decide (a < b)",
+        "Protovalidate.Schema.double_lessEqual": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), (Protovalidate.Schema.Primitives.ofCel native).doubleOrder.lessEqual a.toBits b.toBits = decide (a ≤ b)",
+        "Protovalidate.Schema.double_finite": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float), (Protovalidate.Schema.Primitives.ofCel native).doubleFinite value.toBits = (!value.isNaN && !value.isInf)",
+        "Protovalidate.Schema.double_preserves": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native], Protovalidate.Schema.NumericOrder.Preserves (Protovalidate.Schema.Primitives.ofCel native).doubleOrder Protovalidate.Schema.NumericOrder.float Float.ofBits",
+        "Protovalidate.Schema.NumericRules.double_accepts": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (rules : Protovalidate.Schema.NumericRules UInt64) (bits : UInt64), (rules.map Float.ofBits).Accepts Protovalidate.Schema.NumericOrder.float (Float.ofBits bits) ↔ rules.Accepts (Protovalidate.Schema.Primitives.ofCel native).doubleOrder bits",
+        "Protovalidate.Schema.float_bits": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (bits : UInt64), (Float.ofBits bits).toBits = bits",
+    },
+    principal_theorems = [
+        "Protovalidate.Schema.double_equal",
+        "Protovalidate.Schema.double_less",
+        "Protovalidate.Schema.double_lessEqual",
+        "Protovalidate.Schema.double_finite",
+        "Protovalidate.Schema.double_preserves",
+        "Protovalidate.Schema.NumericRules.double_accepts",
+        "Protovalidate.Schema.float_bits",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_schema_floating_laws"],
+)
+
+lean_library(
+    name = "protovalidate_schema_floating_laws",
+    srcs = ["Protovalidate/Schema/FloatingLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_schema_meaning",
+        ":protovalidate_source_compiler_numeric",
+    ],
+)
+
+lean_assurance_test(
+    name = "source_compiler_numeric_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate.Cel"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Cel.Source.Compiler.numeric_equal": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] [Cel.Source.Compiler.NumericView α] [Cel.Source.Compiler.NumericView β] (native : Cel.Source.Primitives.Native) (a : α) (b : β), Cel.Source.Primitives.apply native .equal [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (Cel.Source.reflect (Cel.Numeric.equal (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b)))",
+        "Cel.Source.Compiler.float_isNan": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float), Cel.Source.Primitives.apply native .isNan [Cel.Source.reflect value] = .ok (Cel.Source.reflect value.isNaN)",
+        "Cel.Source.Compiler.float_isInf": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float), Cel.Source.Primitives.apply native .isInf [Cel.Source.reflect value] = .ok (Cel.Source.reflect value.isInf)",
+        "Cel.Source.Compiler.float_isInfSign": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float) (sign : Int64), Cel.Source.Primitives.apply native .isInfSign [Cel.Source.reflect value, Cel.Source.reflect sign] = .ok (Cel.Source.reflect (value.isInfSign sign.toInt))",
+        "Cel.Source.Compiler.numeric_less_represents": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] [Cel.Source.Compiler.NumericView α] [Cel.Source.Compiler.NumericView β] (native : Cel.Source.Primitives.Native) (a : α) (b : β), Cel.Source.RepresentsValue (if Cel.Numeric.orderOk (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b) then some (Cel.Numeric.less (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b)) else none) (Cel.Source.Primitives.apply native .less [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.numeric_lessEqual_represents": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] [Cel.Source.Compiler.NumericView α] [Cel.Source.Compiler.NumericView β] (native : Cel.Source.Primitives.Native) (a : α) (b : β), Cel.Source.RepresentsValue (if Cel.Numeric.orderOk (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b) then some (Cel.Numeric.lessEqual (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b)) else none) (Cel.Source.Primitives.apply native .lessEqual [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.numeric_greater_represents": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] [Cel.Source.Compiler.NumericView α] [Cel.Source.Compiler.NumericView β] (native : Cel.Source.Primitives.Native) (a : α) (b : β), Cel.Source.RepresentsValue (if Cel.Numeric.orderOk (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b) then some (Cel.Numeric.greater (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b)) else none) (Cel.Source.Primitives.apply native .greater [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.numeric_greaterEqual_represents": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] [Cel.Source.Compiler.NumericView α] [Cel.Source.Compiler.NumericView β] (native : Cel.Source.Primitives.Native) (a : α) (b : β), Cel.Source.RepresentsValue (if Cel.Numeric.orderOk (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b) then some (Cel.Numeric.greaterEqual (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b)) else none) (Cel.Source.Primitives.apply native .greaterEqual [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.float_less_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.RepresentsValue (if Cel.floatOrderOk a b then some (decide (a < b)) else none) (Cel.Source.Primitives.apply native .less [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.float_lessEqual_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.RepresentsValue (if Cel.floatOrderOk a b then some (decide (a ≤ b)) else none) (Cel.Source.Primitives.apply native .lessEqual [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.float_greater_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.RepresentsValue (if Cel.floatOrderOk a b then some (decide (a > b)) else none) (Cel.Source.Primitives.apply native .greater [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.float_greaterEqual_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.RepresentsValue (if Cel.floatOrderOk a b then some (decide (a ≥ b)) else none) (Cel.Source.Primitives.apply native .greaterEqual [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Compiler.float_add": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.Primitives.apply native .add [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (Cel.Source.reflect (a + b))",
+        "Cel.Source.Compiler.float_sub": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.Primitives.apply native .sub [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (Cel.Source.reflect (a - b))",
+        "Cel.Source.Compiler.float_mul": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.Primitives.apply native .mul [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (Cel.Source.reflect (a * b))",
+        "Cel.Source.Compiler.float_div": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a b : Float), Cel.Source.Primitives.apply native .div [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (Cel.Source.reflect (a / b))",
+        "Cel.Source.Compiler.float_literal_reflect": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (bits : UInt64), Cel.Source.reflect (Float.ofBits bits) = Cel.Source.Literal.value (.double bits)",
+        "Cel.Source.Compiler.float_neg": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (a : Float), Cel.Source.Primitives.apply native .neg [Cel.Source.reflect a] = .ok (Cel.Source.reflect (-a))",
+        "Cel.Source.Compiler.float_toInt_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : Float), Cel.Source.RepresentsValue (if Cel.toIntOk value then some (Cel.toInt value) else none) (Cel.Source.Primitives.apply native .toInt [Cel.Source.reflect value])",
+        "Cel.Source.Compiler.float_toUInt_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : Float), Cel.Source.RepresentsValue (if Cel.toUIntOk value then some (Cel.toUInt value) else none) (Cel.Source.Primitives.apply native .toUInt [Cel.Source.reflect value])",
+        "Cel.Source.Compiler.signed_toDouble": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : Int64), Cel.Source.Primitives.apply native .toDouble [Cel.Source.reflect value] = .ok (Cel.Source.reflect (Cel.toDouble value))",
+        "Cel.Source.Compiler.unsigned_toDouble": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : UInt64), Cel.Source.Primitives.apply native .toDouble [Cel.Source.reflect value] = .ok (Cel.Source.reflect (Cel.toDouble value))",
+        "Cel.Source.Compiler.float_toString": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingText native] (value : Float), Cel.Source.Primitives.apply native .toString [Cel.Source.reflect value] = .ok (Cel.Source.reflect (Cel.toString value))",
+    },
+    principal_theorems = [
+        "Cel.Source.Compiler.numeric_equal",
+        "Cel.Source.Compiler.float_isNan",
+        "Cel.Source.Compiler.float_isInf",
+        "Cel.Source.Compiler.float_isInfSign",
+        "Cel.Source.Compiler.numeric_less_represents",
+        "Cel.Source.Compiler.numeric_lessEqual_represents",
+        "Cel.Source.Compiler.numeric_greater_represents",
+        "Cel.Source.Compiler.numeric_greaterEqual_represents",
+        "Cel.Source.Compiler.float_less_represents",
+        "Cel.Source.Compiler.float_lessEqual_represents",
+        "Cel.Source.Compiler.float_greater_represents",
+        "Cel.Source.Compiler.float_greaterEqual_represents",
+        "Cel.Source.Compiler.float_add",
+        "Cel.Source.Compiler.float_sub",
+        "Cel.Source.Compiler.float_mul",
+        "Cel.Source.Compiler.float_div",
+        "Cel.Source.Compiler.float_literal_reflect",
+        "Cel.Source.Compiler.float_neg",
+        "Cel.Source.Compiler.float_toInt_represents",
+        "Cel.Source.Compiler.float_toUInt_represents",
+        "Cel.Source.Compiler.signed_toDouble",
+        "Cel.Source.Compiler.unsigned_toDouble",
+        "Cel.Source.Compiler.float_toString",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_source_compiler_numeric"],
+)
+
+lean_library(
+    name = "protovalidate_source_compiler_laws",
+    srcs = ["Protovalidate/Cel/SourceCompilerLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_primitive_laws"],
+)
+
+lean_library(
+    name = "protovalidate_source_compiler_numeric",
+    srcs = ["Protovalidate/Cel/SourceCompilerNumeric.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_compiler_laws"],
+)
+
+lean_library(
+    name = "protovalidate_source_unique_laws",
+    srcs = ["Protovalidate/Cel/SourceUniqueLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_cel",
+        ":protovalidate_source_proof",
+    ],
+)
+
+lean_assurance_test(
+    name = "source_unique_laws_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = [],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate.Cel"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Cel.Source.Primitives.unique_reflect": "∀ {α : Type _} (native : Cel.Source.Primitives.Native) [Cel.Source.Reflect α] (equal : α → α → Bool), (∀ a b, Cel.Source.Primitives.equal native (Cel.Source.reflect a) (Cel.Source.reflect b) = .ok (equal a b)) → ∀ (values : List α), Cel.Source.Primitives.unique native (values.map Cel.Source.reflect) = .ok (decide (Cel.uniqueBy equal values))",
+        "Cel.Source.Primitives.unique_represents": "∀ {α : Type _} (native : Cel.Source.Primitives.Native) [Cel.Source.Reflect α] (equal : α → α → Bool), (∀ a b, Cel.Source.Primitives.equal native (Cel.Source.reflect a) (Cel.Source.reflect b) = .ok (equal a b)) → ∀ (values : List α), Cel.Source.RepresentsValue (some (decide (Cel.uniqueBy equal values))) (Cel.Source.Primitives.apply native .unique [Cel.Source.reflect values])",
+    },
+    principal_theorems = [
+        "Cel.Source.Primitives.unique_reflect",
+        "Cel.Source.Primitives.unique_represents",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_source_unique_laws"],
+)
+
+lean_library(
+    name = "protovalidate_source_primitive_laws",
+    srcs = ["Protovalidate/Cel/SourcePrimitiveLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_integer_laws",
+        ":protovalidate_source_proof",
+        ":protovalidate_time_laws",
+    ],
+)
+
+lean_assurance_test(
+    name = "source_primitive_laws_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate.Cel"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Cel.Source.Primitives.signed_add_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : Int64), Cel.Source.RepresentsValue (if Cel.addOk a b then some (a + b) else none) (Cel.Source.Primitives.apply native .add [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.signed_sub_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : Int64), Cel.Source.RepresentsValue (if Cel.subOk a b then some (a - b) else none) (Cel.Source.Primitives.apply native .sub [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.signed_mul_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : Int64), Cel.Source.RepresentsValue (if Cel.mulOk a b then some (a * b) else none) (Cel.Source.Primitives.apply native .mul [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.signed_div_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : Int64), Cel.Source.RepresentsValue (if Cel.divOk a b then some (a / b) else none) (Cel.Source.Primitives.apply native .div [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.signed_mod_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : Int64), Cel.Source.RepresentsValue (if Cel.modOk a b then some (a % b) else none) (Cel.Source.Primitives.apply native .mod [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.unsigned_add_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : UInt64), Cel.Source.RepresentsValue (if Cel.addOk a b then some (a + b) else none) (Cel.Source.Primitives.apply native .add [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.unsigned_sub_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : UInt64), Cel.Source.RepresentsValue (if Cel.subOk a b then some (a - b) else none) (Cel.Source.Primitives.apply native .sub [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.unsigned_mul_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : UInt64), Cel.Source.RepresentsValue (if Cel.mulOk a b then some (a * b) else none) (Cel.Source.Primitives.apply native .mul [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.unsigned_div_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : UInt64), Cel.Source.RepresentsValue (if Cel.divOk a b then some (a / b) else none) (Cel.Source.Primitives.apply native .div [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.unsigned_mod_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : UInt64), Cel.Source.RepresentsValue (if Cel.modOk a b then some (a % b) else none) (Cel.Source.Primitives.apply native .mod [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.signed_neg_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Int64), Cel.Source.RepresentsValue (if Cel.negOk a then some (-a) else none) (Cel.Source.Primitives.apply native .neg [Cel.Source.reflect a])",
+        "Cel.Source.Primitives.string_toInt_represents": "∀ (native : Cel.Source.Primitives.Native) (value : String), Cel.Source.RepresentsValue (if Cel.toIntOk value then some (Cel.toInt value) else none) (Cel.Source.Primitives.apply native .toInt [Cel.Source.reflect value])",
+        "Cel.Source.Primitives.string_toUInt_represents": "∀ (native : Cel.Source.Primitives.Native) (value : String), Cel.Source.RepresentsValue (if Cel.toUIntOk value then some (Cel.toUInt value) else none) (Cel.Source.Primitives.apply native .toUInt [Cel.Source.reflect value])",
+        "Cel.Source.Primitives.string_toBool_represents": "∀ (native : Cel.Source.Primitives.Native) (value : String), Cel.Source.RepresentsValue (if Cel.toBoolOk value then some (Cel.toBool value) else none) (Cel.Source.Primitives.apply native .toBool [Cel.Source.reflect value])",
+        "Cel.Source.Primitives.bytes_toString_represents": "∀ (native : Cel.Source.Primitives.Native) (value : ByteArray), Cel.Source.RepresentsValue (if Cel.toStringOk value then some (Cel.toString value) else none) (Cel.Source.Primitives.apply native .toString [Cel.Source.reflect value])",
+        "Cel.Source.Primitives.unsigned_toInt_represents": "∀ (native : Cel.Source.Primitives.Native) (value : UInt64), Cel.Source.RepresentsValue (if Cel.toIntOk value then some (Cel.toInt value) else none) (Cel.Source.Primitives.apply native .toInt [Cel.Source.reflect value])",
+        "Cel.Source.Primitives.signed_toUInt_represents": "∀ (native : Cel.Source.Primitives.Native) (value : Int64), Cel.Source.RepresentsValue (if Cel.toUIntOk value then some (Cel.toUInt value) else none) (Cel.Source.Primitives.apply native .toUInt [Cel.Source.reflect value])",
+        "Cel.Source.Primitives.timestamp_add_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Timestamp) (b : Cel.Duration), a.valid = true → b.valid = true → Cel.Source.RepresentsValue (if Cel.addOk a b then some (a + b) else none) (Cel.Source.Primitives.apply native .add [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.duration_add_timestamp_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Duration) (b : Cel.Timestamp), a.valid = true → b.valid = true → Cel.Source.RepresentsValue (if Cel.addOk a b then some (a + b) else none) (Cel.Source.Primitives.apply native .add [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.timestamp_sub_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Timestamp) (b : Cel.Duration), a.valid = true → b.valid = true → Cel.Source.RepresentsValue (if Cel.subOk a b then some (a - b) else none) (Cel.Source.Primitives.apply native .sub [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.timestamp_difference_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Timestamp) (b : Cel.Timestamp), a.valid = true → b.valid = true → Cel.Source.RepresentsValue (if Cel.subOk a b then some (a - b) else none) (Cel.Source.Primitives.apply native .sub [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.duration_add_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Duration) (b : Cel.Duration), a.valid = true → b.valid = true → Cel.Source.RepresentsValue (if Cel.addOk a b then some (a + b) else none) (Cel.Source.Primitives.apply native .add [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.duration_sub_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Duration) (b : Cel.Duration), a.valid = true → b.valid = true → Cel.Source.RepresentsValue (if Cel.subOk a b then some (a - b) else none) (Cel.Source.Primitives.apply native .sub [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.duration_neg_represents": "∀ (native : Cel.Source.Primitives.Native) (a : Cel.Duration), a.valid = true → Cel.Source.RepresentsValue (if Cel.negOk a then some (-a) else none) (Cel.Source.Primitives.apply native .neg [Cel.Source.reflect a])",
+        "Cel.Source.Primitives.bytes_startsWith": "∀ (native : Cel.Source.Primitives.Native) (value pattern : ByteArray), Cel.Source.Primitives.apply native .startsWith [Cel.Source.reflect value, Cel.Source.reflect pattern] = .ok (.boolean (value.startsWith pattern))",
+        "Cel.Source.Primitives.bytes_endsWith": "∀ (native : Cel.Source.Primitives.Native) (value pattern : ByteArray), Cel.Source.Primitives.apply native .endsWith [Cel.Source.reflect value, Cel.Source.reflect pattern] = .ok (.boolean (value.endsWith pattern))",
+        "Cel.Source.Primitives.bytes_contains": "∀ (native : Cel.Source.Primitives.Native) (value pattern : ByteArray), Cel.Source.Primitives.apply native .contains [Cel.Source.reflect value, Cel.Source.reflect pattern] = .ok (.boolean (Cel.contains value pattern))",
+        "Cel.Source.Primitives.numeric_equal": "∀ (native : Cel.Source.Primitives.Native) (a b : Cel.Numeric.Value), Cel.Source.Primitives.apply native .equal [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (.boolean (Cel.Numeric.equal a b))",
+        "Cel.Source.Primitives.numeric_less_represents": "∀ (native : Cel.Source.Primitives.Native) (a b : Cel.Numeric.Value), Cel.Source.RepresentsValue (if Cel.Numeric.orderOk a b then some (Cel.Numeric.less a b) else none) (Cel.Source.Primitives.apply native .less [Cel.Source.reflect a, Cel.Source.reflect b])",
+        "Cel.Source.Primitives.double_equal": "∀ (native : Cel.Source.Primitives.Native), Cel.Source.Primitives.IEEE native → ∀ (a b : Float), Cel.Source.Primitives.apply native .equal [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (.boolean (Cel.floatEq a b))",
+        "Cel.Source.Primitives.double_order_error": "∀ (native : Cel.Source.Primitives.Native), Cel.Source.Primitives.IEEE native → ∀ (a b : Float), Cel.floatOrderOk a b = false → Cel.Source.Primitives.apply native .less [Cel.Source.reflect a, Cel.Source.reflect b] = .error .invalidFormat",
+    },
+    principal_theorems = [
+        "Cel.Source.Primitives.signed_add_represents",
+        "Cel.Source.Primitives.signed_sub_represents",
+        "Cel.Source.Primitives.signed_mul_represents",
+        "Cel.Source.Primitives.signed_div_represents",
+        "Cel.Source.Primitives.signed_mod_represents",
+        "Cel.Source.Primitives.unsigned_add_represents",
+        "Cel.Source.Primitives.unsigned_sub_represents",
+        "Cel.Source.Primitives.unsigned_mul_represents",
+        "Cel.Source.Primitives.unsigned_div_represents",
+        "Cel.Source.Primitives.unsigned_mod_represents",
+        "Cel.Source.Primitives.signed_neg_represents",
+        "Cel.Source.Primitives.string_toInt_represents",
+        "Cel.Source.Primitives.string_toUInt_represents",
+        "Cel.Source.Primitives.string_toBool_represents",
+        "Cel.Source.Primitives.bytes_toString_represents",
+        "Cel.Source.Primitives.unsigned_toInt_represents",
+        "Cel.Source.Primitives.signed_toUInt_represents",
+        "Cel.Source.Primitives.timestamp_add_represents",
+        "Cel.Source.Primitives.duration_add_timestamp_represents",
+        "Cel.Source.Primitives.timestamp_sub_represents",
+        "Cel.Source.Primitives.timestamp_difference_represents",
+        "Cel.Source.Primitives.duration_add_represents",
+        "Cel.Source.Primitives.duration_sub_represents",
+        "Cel.Source.Primitives.duration_neg_represents",
+        "Cel.Source.Primitives.bytes_startsWith",
+        "Cel.Source.Primitives.bytes_endsWith",
+        "Cel.Source.Primitives.bytes_contains",
+        "Cel.Source.Primitives.numeric_equal",
+        "Cel.Source.Primitives.numeric_less_represents",
+        "Cel.Source.Primitives.double_equal",
+        "Cel.Source.Primitives.double_order_error",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_source_primitive_laws"],
+)
+
+lean_library(
+    name = "protovalidate_schema_numeric",
+    srcs = ["Protovalidate/Schema/Numeric.lean"],
+    strip_module_prefix = "lean",
+)
+
+lean_assurance_test(
+    name = "schema_numeric_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = [],
+    expected_partial_definitions = [],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate.Schema.Numeric"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Protovalidate.Schema.NumericRules.int32_accepts": "∀ (rules : Protovalidate.Schema.NumericRules Int32) (value : Int32), rules.Accepts Protovalidate.Schema.NumericOrder.int32 value ↔ (rules.map Int32.toInt).Accepts Protovalidate.Schema.NumericOrder.int value.toInt",
+        "Protovalidate.Schema.NumericRules.int64_accepts": "∀ (rules : Protovalidate.Schema.NumericRules Int64) (value : Int64), rules.Accepts Protovalidate.Schema.NumericOrder.int64 value ↔ (rules.map Int64.toInt).Accepts Protovalidate.Schema.NumericOrder.int value.toInt",
+        "Protovalidate.Schema.NumericRules.uint32_accepts": "∀ (rules : Protovalidate.Schema.NumericRules UInt32) (value : UInt32), rules.Accepts Protovalidate.Schema.NumericOrder.uint32 value ↔ (rules.map UInt32.toNat).Accepts Protovalidate.Schema.NumericOrder.nat value.toNat",
+        "Protovalidate.Schema.NumericRules.uint64_accepts": "∀ (rules : Protovalidate.Schema.NumericRules UInt64) (value : UInt64), rules.Accepts Protovalidate.Schema.NumericOrder.uint64 value ↔ (rules.map UInt64.toNat).Accepts Protovalidate.Schema.NumericOrder.nat value.toNat",
+    },
+    principal_theorems = [
+        "Protovalidate.Schema.NumericRules.int32_accepts",
+        "Protovalidate.Schema.NumericRules.int64_accepts",
+        "Protovalidate.Schema.NumericRules.uint32_accepts",
+        "Protovalidate.Schema.NumericRules.uint64_accepts",
+    ],
+    deps = [":protovalidate_schema_numeric"],
+)
+
+lean_library(
+    name = "protovalidate_schema_structure",
+    srcs = ["Protovalidate/Schema/Structure.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_value"],
+)
+
+lean_library(
+    name = "protovalidate_schema_standard",
+    srcs = ["Protovalidate/Schema/Standard.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_schema_numeric",
+        ":protovalidate_source_value",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_schema_meaning",
+    srcs = ["Protovalidate/Schema/Meaning.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_schema_standard",
+        ":protovalidate_schema_structure",
+        ":protovalidate_source_meaning",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_schema_recognizers",
+    srcs = ["Protovalidate/Schema/Recognizers.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_cel",
+        ":protovalidate_source_primitives",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_schema_certificate",
+    srcs = ["Protovalidate/Schema/Certificate.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_schema_meaning"],
+)
+
+lean_library(
+    name = "protovalidate_schema_bytes_laws",
+    srcs = ["Protovalidate/Schema/BytesLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_schema_meaning",
+        ":protovalidate_source_primitive_laws",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_schema_collection_laws",
+    srcs = ["Protovalidate/Schema/CollectionLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_schema_certificate"],
+)
+
+lean_library(
+    name = "protovalidate_schema_equality_laws",
+    srcs = ["Protovalidate/Schema/EqualityLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_schema_meaning",
+        ":protovalidate_source_compiler_numeric",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_source_value",
+    srcs = ["Protovalidate/Cel/SourceValue.lean"],
+    strip_module_prefix = "lean",
+)
+
+lean_library(
+    name = "protovalidate_source_syntax",
+    srcs = ["Protovalidate/Cel/SourceSyntax.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_value"],
+)
+
+lean_library(
+    name = "protovalidate_source_primitives",
+    srcs = ["Protovalidate/Cel/SourcePrimitives.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_cel_numeric",
+        ":protovalidate_integer_semantics",
+        ":protovalidate_source_value",
+        ":protovalidate_time_semantics",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_source_meaning",
+    srcs = ["Protovalidate/Cel/SourceMeaning.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_boolean_semantics",
+        ":protovalidate_source_primitives",
+        ":protovalidate_source_syntax",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_source_proof",
+    srcs = ["Protovalidate/Cel/SourceProof.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_boolean_laws",
+        ":protovalidate_source_meaning",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_boolean_semantics",
+    srcs = ["Protovalidate/Cel/Boolean.lean"],
+    strip_module_prefix = "lean",
+)
+
+lean_library(
+    name = "protovalidate_integer_semantics",
+    srcs = ["Protovalidate/Cel/Integer.lean"],
+    strip_module_prefix = "lean",
+)
+
+lean_library(
+    name = "protovalidate_integer_laws",
+    srcs = ["Protovalidate/Cel/IntegerLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_cel",
+        ":protovalidate_integer_semantics",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_time_semantics",
+    srcs = ["Protovalidate/Cel/TimeMeaning.lean"],
+    strip_module_prefix = "lean",
+)
+
+lean_library(
+    name = "protovalidate_time_laws",
+    srcs = ["Protovalidate/Cel/TimeLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_cel",
+        ":protovalidate_time_semantics",
+    ],
+)
+
+lean_assurance_test(
+    name = "time_laws_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate.Cel"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Cel.Semantics.Time.timestamp_normalization": "∀ (n : Int), google.protobuf.Timestamp.inRange n = true → (google.protobuf.Timestamp.ofTotalNanos n).toTotalNanos = n",
+        "Cel.Semantics.Time.duration_normalization": "∀ (n : Int), google.protobuf.Duration.inRange n = true → (google.protobuf.Duration.ofTotalNanos n).toTotalNanos = n",
+        "Cel.Semantics.Time.timestamp_add_preserves": "∀ (a : Cel.Timestamp) (b : Cel.Duration), a.valid = true → b.valid = true → (if Cel.addOk a b then some (a + b).toTotalNanos else none) = Cel.Semantics.Time.timestampAddDuration a.toTotalNanos b.toTotalNanos",
+        "Cel.Semantics.Time.timestamp_sub_preserves": "∀ (a : Cel.Timestamp) (b : Cel.Duration), a.valid = true → b.valid = true → (if Cel.subOk a b then some (a - b).toTotalNanos else none) = Cel.Semantics.Time.timestampSubDuration a.toTotalNanos b.toTotalNanos",
+        "Cel.Semantics.Time.duration_add_timestamp_preserves": "∀ (a : Cel.Duration) (b : Cel.Timestamp), a.valid = true → b.valid = true → (if Cel.addOk a b then some (a + b).toTotalNanos else none) = Cel.Semantics.Time.timestampAddDuration b.toTotalNanos a.toTotalNanos",
+        "Cel.Semantics.Time.timestamp_difference_preserves": "∀ (a b : Cel.Timestamp), a.valid = true → b.valid = true → (if Cel.subOk a b then some (a - b).toTotalNanos else none) = Cel.Semantics.Time.timestampDifference a.toTotalNanos b.toTotalNanos",
+        "Cel.Semantics.Time.duration_add_preserves": "∀ (a b : Cel.Duration), a.valid = true → b.valid = true → (if Cel.addOk a b then some (a + b).toTotalNanos else none) = Cel.Semantics.Time.durationAdd a.toTotalNanos b.toTotalNanos",
+        "Cel.Semantics.Time.duration_sub_preserves": "∀ (a b : Cel.Duration), a.valid = true → b.valid = true → (if Cel.subOk a b then some (a - b).toTotalNanos else none) = Cel.Semantics.Time.durationSub a.toTotalNanos b.toTotalNanos",
+        "Cel.Semantics.Time.duration_neg_preserves": "∀ (a : Cel.Duration), a.valid = true → (if Cel.negOk a then some (-a).toTotalNanos else none) = Cel.Semantics.Time.durationNeg a.toTotalNanos",
+    },
+    principal_theorems = [
+        "Cel.Semantics.Time.timestamp_normalization",
+        "Cel.Semantics.Time.duration_normalization",
+        "Cel.Semantics.Time.timestamp_add_preserves",
+        "Cel.Semantics.Time.timestamp_sub_preserves",
+        "Cel.Semantics.Time.duration_add_timestamp_preserves",
+        "Cel.Semantics.Time.timestamp_difference_preserves",
+        "Cel.Semantics.Time.duration_add_preserves",
+        "Cel.Semantics.Time.duration_sub_preserves",
+        "Cel.Semantics.Time.duration_neg_preserves",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_time_laws"],
+)
+
+lean_assurance_test(
+    name = "integer_laws_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = ["Cel.now"],
+    expected_partial_definitions = [],
+    expected_unsafe_constants = [],
+    module_prefixes = ["Protovalidate.Cel"],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Cel.Semantics.Signed64.size_preserves": "∀ (n : Nat), (if n < 9223372036854775808 then some (Int64.ofNat n).toInt else none) = Cel.Semantics.Signed64.checked n",
+        "Cel.Semantics.Signed64.add_preserves": "∀ (a b : Int64), (if Cel.addOk a b then some (a + b).toInt else none) = Cel.Semantics.Signed64.add a.toInt b.toInt",
+        "Cel.Semantics.Signed64.sub_preserves": "∀ (a b : Int64), (if Cel.subOk a b then some (a - b).toInt else none) = Cel.Semantics.Signed64.sub a.toInt b.toInt",
+        "Cel.Semantics.Signed64.mul_preserves": "∀ (a b : Int64), (if Cel.mulOk a b then some (a * b).toInt else none) = Cel.Semantics.Signed64.mul a.toInt b.toInt",
+        "Cel.Semantics.Signed64.neg_preserves": "∀ (a : Int64), (if Cel.negOk a then some (-a).toInt else none) = Cel.Semantics.Signed64.neg a.toInt",
+        "Cel.Semantics.Signed64.div_preserves": "∀ (a b : Int64), (if Cel.divOk a b then some (a / b).toInt else none) = Cel.Semantics.Signed64.div a.toInt b.toInt",
+        "Cel.Semantics.Signed64.mod_preserves": "∀ (a b : Int64), (if Cel.modOk a b then some (a % b).toInt else none) = Cel.Semantics.Signed64.mod a.toInt b.toInt",
+        "Cel.Semantics.Unsigned64.add_preserves": "∀ (a b : UInt64), (if Cel.addOk a b then some (a + b).toNat else none) = Cel.Semantics.Unsigned64.add a.toNat b.toNat",
+        "Cel.Semantics.Unsigned64.mul_preserves": "∀ (a b : UInt64), (if Cel.mulOk a b then some (a * b).toNat else none) = Cel.Semantics.Unsigned64.mul a.toNat b.toNat",
+        "Cel.Semantics.Unsigned64.sub_preserves": "∀ (a b : UInt64), (if Cel.subOk a b then some (a - b).toNat else none) = Cel.Semantics.Unsigned64.sub a.toNat b.toNat",
+        "Cel.Semantics.Unsigned64.div_preserves": "∀ (a b : UInt64), (if Cel.divOk a b then some (a / b).toNat else none) = Cel.Semantics.Unsigned64.div a.toNat b.toNat",
+        "Cel.Semantics.Unsigned64.mod_preserves": "∀ (a b : UInt64), (if Cel.modOk a b then some (a % b).toNat else none) = Cel.Semantics.Unsigned64.mod a.toNat b.toNat",
+        "Cel.Semantics.array_index_preserves": "∀ {α : Type _} (xs : Array α) (i : Int64), xs[i]? = Cel.Semantics.index xs.toList i.toInt",
+        "Cel.Semantics.list_index_preserves": "∀ {α : Type _} (xs : List α) (i : Int64), xs[i]? = Cel.Semantics.index xs i.toInt",
+    },
+    principal_theorems = [
+        "Cel.Semantics.Signed64.size_preserves",
+        "Cel.Semantics.Signed64.add_preserves",
+        "Cel.Semantics.Signed64.sub_preserves",
+        "Cel.Semantics.Signed64.mul_preserves",
+        "Cel.Semantics.Signed64.neg_preserves",
+        "Cel.Semantics.Signed64.div_preserves",
+        "Cel.Semantics.Signed64.mod_preserves",
+        "Cel.Semantics.Unsigned64.add_preserves",
+        "Cel.Semantics.Unsigned64.mul_preserves",
+        "Cel.Semantics.Unsigned64.sub_preserves",
+        "Cel.Semantics.Unsigned64.div_preserves",
+        "Cel.Semantics.Unsigned64.mod_preserves",
+        "Cel.Semantics.array_index_preserves",
+        "Cel.Semantics.list_index_preserves",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":protovalidate_integer_laws"],
+)
+
+lean_library(
+    name = "protovalidate_boolean_laws",
+    srcs = ["Protovalidate/Cel/BooleanLaws.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_boolean_semantics"],
+)
+
+lean_assurance_test(
+    name = "boolean_laws_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = [],
+    expected_partial_definitions = [],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "Protovalidate.Cel.Boolean",
+        "Protovalidate.Cel.BooleanLaws",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "Cel.Semantics.BooleanPredicates.literal_represents": "∀ (b : Bool), (Cel.Semantics.BooleanPredicates.literal b).Represents (.value b)",
+        "Cel.Semantics.BooleanPredicates.error_represents": "Cel.Semantics.BooleanPredicates.error.Represents .error",
+        "Cel.Semantics.BooleanPredicates.not_represents": "∀ {p : Cel.Semantics.BooleanPredicates} {v : Cel.Semantics.BooleanResult}, p.Represents v → p.not.Represents v.not",
+        "Cel.Semantics.BooleanPredicates.and_represents": "∀ {p q : Cel.Semantics.BooleanPredicates} {v w : Cel.Semantics.BooleanResult}, p.Represents v → q.Represents w → (p.and q).Represents (v.and w)",
+        "Cel.Semantics.BooleanPredicates.or_represents": "∀ {p q : Cel.Semantics.BooleanPredicates} {v w : Cel.Semantics.BooleanResult}, p.Represents v → q.Represents w → (p.or q).Represents (v.or w)",
+        "Cel.Semantics.BooleanPredicates.equal_represents": "∀ {p q : Cel.Semantics.BooleanPredicates} {v w : Cel.Semantics.BooleanResult}, p.Represents v → q.Represents w → (p.equal q).Represents (v.equal w)",
+        "Cel.Semantics.BooleanPredicates.conditional_represents": "∀ {p q r : Cel.Semantics.BooleanPredicates} {v w z : Cel.Semantics.BooleanResult}, p.Represents v → q.Represents w → r.Represents z → (p.conditional q r).Represents (v.conditional w z)",
+        "Cel.Semantics.BooleanPredicates.guarded_represents": "∀ (condition : Prop) [Decidable condition] (body : condition → Cel.Semantics.BooleanPredicates) (value : condition → Cel.Semantics.BooleanResult), (∀ evidence, (body evidence).Represents (value evidence)) → (Cel.Semantics.BooleanPredicates.guarded condition body).Represents (if h : condition then value h else .error)",
+        "Cel.Semantics.BooleanPredicates.all_represents": "∀ {α : Type _} (values : List α) (source : α → Cel.Semantics.BooleanResult) (target : α → Cel.Semantics.BooleanPredicates), (∀ a ∈ values, (target a).Represents (source a)) → (Cel.Semantics.BooleanPredicates.all values target).Represents (Cel.Semantics.BooleanResult.all (values.map source))",
+        "Cel.Semantics.BooleanPredicates.any_represents": "∀ {α : Type _} (values : List α) (source : α → Cel.Semantics.BooleanResult) (target : α → Cel.Semantics.BooleanPredicates), (∀ a ∈ values, (target a).Represents (source a)) → (Cel.Semantics.BooleanPredicates.any values target).Represents (Cel.Semantics.BooleanResult.any (values.map source))",
+        "Cel.Semantics.BooleanPredicates.represents_exclusive": "∀ {p : Cel.Semantics.BooleanPredicates} {v : Cel.Semantics.BooleanResult}, p.Represents v → ¬ (p.isTrue ∧ p.isFalse)",
+        "Cel.Semantics.BooleanPredicates.represents_error": "∀ {p : Cel.Semantics.BooleanPredicates} {v : Cel.Semantics.BooleanResult}, p.Represents v → ((¬ p.isTrue ∧ ¬ p.isFalse) ↔ v = .error)",
+        "Cel.Semantics.BooleanExpr.predicates_represents": "∀ {Atom : Type _} (expression : Cel.Semantics.BooleanExpr Atom) (source : Atom → Cel.Semantics.BooleanResult) (target : Atom → Cel.Semantics.BooleanPredicates), (∀ a, (target a).Represents (source a)) → (expression.predicates target).Represents (expression.eval source)",
+        "Cel.Semantics.BooleanExpr.acceptance_iff": "∀ {Atom : Type _} (expression : Cel.Semantics.BooleanExpr Atom) (source : Atom → Cel.Semantics.BooleanResult) (target : Atom → Cel.Semantics.BooleanPredicates), (∀ a, (target a).Represents (source a)) → ((expression.predicates target).isTrue ↔ expression.eval source = .value true)",
+        "Cel.Semantics.BooleanExpr.error_iff": "∀ {Atom : Type _} (expression : Cel.Semantics.BooleanExpr Atom) (source : Atom → Cel.Semantics.BooleanResult) (target : Atom → Cel.Semantics.BooleanPredicates), (∀ a, (target a).Represents (source a)) → ((¬ (expression.predicates target).isTrue ∧ ¬ (expression.predicates target).isFalse) ↔ expression.eval source = .error)",
+    },
+    principal_theorems = [
+        "Cel.Semantics.BooleanPredicates.literal_represents",
+        "Cel.Semantics.BooleanPredicates.error_represents",
+        "Cel.Semantics.BooleanPredicates.not_represents",
+        "Cel.Semantics.BooleanPredicates.and_represents",
+        "Cel.Semantics.BooleanPredicates.or_represents",
+        "Cel.Semantics.BooleanPredicates.equal_represents",
+        "Cel.Semantics.BooleanPredicates.conditional_represents",
+        "Cel.Semantics.BooleanPredicates.guarded_represents",
+        "Cel.Semantics.BooleanPredicates.all_represents",
+        "Cel.Semantics.BooleanPredicates.any_represents",
+        "Cel.Semantics.BooleanPredicates.represents_exclusive",
+        "Cel.Semantics.BooleanPredicates.represents_error",
+        "Cel.Semantics.BooleanExpr.predicates_represents",
+        "Cel.Semantics.BooleanExpr.acceptance_iff",
+        "Cel.Semantics.BooleanExpr.error_iff",
+    ],
+    deps = [":protovalidate_boolean_laws"],
+)
+
 # Runtime shims referenced by cel2lean-emitted propositions (Cel.* helpers,
 # dot-notation extensions on core types). Generated protovalidate code and
 # its consumers depend on this.
 lean_library(
+    name = "protovalidate_cel_numeric",
+    srcs = ["Protovalidate/Cel/Numeric.lean"],
+    strip_module_prefix = "lean",
+)
+
+lean_library(
     name = "protovalidate_cel",
     srcs = [
         "Protovalidate/Cel.lean",
+        "Protovalidate/Cel/Decimal.lean",
         "Protovalidate/Cel/Format.lean",
         "Protovalidate/Cel/Regex.lean",
         "Protovalidate/Cel/Time.lean",
+        "Protovalidate/Cel/Unique.lean",
     ],
     strip_module_prefix = "lean",
     # Cel.Timestamp/Duration are the generated well-known types.
-    deps = ["@grpc_lean_protobuf//Protobuf:well_known"],
+    deps = [
+        ":protovalidate_cel_numeric",
+        "@grpc_lean_protobuf//Protobuf:well_known",
+    ],
 )
 
 # Runtime support for generated validate functions (Violation).
