@@ -16,6 +16,10 @@ Semantics: unanchored search (protovalidate's `matches` is RE2
 matching is linear in `|input| × |program|` and total.
 -/
 
+/- The class parser matches on a `do`-bound tail and relies on the match
+   refining that tail in the surrounding suffix proofs. -/
+set_option backward.do.legacy true
+
 @[expose] public section
 
 namespace Cel.Regex

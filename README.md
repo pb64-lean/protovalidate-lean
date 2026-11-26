@@ -4,7 +4,16 @@
 
 Partial [protovalidate](https://github.com/bufbuild/protovalidate) support for
 pure Lean 4, focused on CEL annotation support, consuming and extending
-[rules_lean](../rules_lean) and [grpc-lean](../grpc-lean).
+`rules_lean` and `grpc-lean`.
+
+Bazel project. `rules_lean`, `grpc-lean` (with its protobuf runtime and binary
+codec modules), `http2-lean`, and `tls13-lean` are fetched with Git from their
+private repositories (`pb64-lean/rules_lean-priv`, `pb64-lean/grpc-lean-priv`,
+`pb64-lean/http2-lean-priv`, `pb64-lean/tls13-lean-priv`) at the commits pinned
+in `MODULE.bazel`, so a build needs GitHub credentials for the organization and
+no sibling checkout. Bazel builds with a Nix-built Lean 4.35.0 pinned under
+`nix/`; the checked-in `lean-toolchain` names the same release for Lake and
+editors.
 
 Rather than a procedural CEL evaluator, each CEL-annotated field gets a **Lean
 subtype**: a refinement of the plain field type by the proposition the CEL

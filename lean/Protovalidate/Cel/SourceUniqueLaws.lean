@@ -45,6 +45,7 @@ theorem unique_reflect (native : Native) [Reflect α] (equal : α → α → Boo
         have decision : decide (∀ value ∈ tail, equal head value = false) = true :=
           decide_eq_true absent
         simp [found, ih, Cel.uniqueBy, List.pairwise_cons, decision]
+        congr
 
 theorem unique_represents (native : Native) [Reflect α] (equal : α → α → Bool)
     (preserves : ∀ a b, Primitives.equal native (reflect a) (reflect b) = .ok (equal a b))

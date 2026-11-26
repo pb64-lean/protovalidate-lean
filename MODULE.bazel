@@ -14,50 +14,60 @@ module(
     compatibility_level = 1,
 )
 
-# Base Lean build rules. local_path_override is honored only when
-# protovalidate_lean is the root module; downstream consumers supply their own
-# overrides (or the registry resolves these).
+# Base Lean build rules. Overrides are honored only when protovalidate_lean is
+# the root module; downstream consumers supply their own. rules_lean, the gRPC
+# libraries, http2-lean, and tls13-lean come from private repositories that
+# continue the archived public ones, fetched with the local git credentials.
 bazel_dep(name = "rules_lean", version = "0.1.0")
-local_path_override(
+git_override(
     module_name = "rules_lean",
-    path = "../rules_lean",
+    commit = "745d47536de57720ed4e3e92a908bce94dcacbeb",
+    remote = "https://github.com/pb64-lean/rules_lean-priv.git",
 )
 
-# Lean proto/gRPC codegen rules (lean_proto_library etc.).
+# Lean proto/gRPC codegen rules (lean_proto_library etc.), the protobuf
+# runtime, and its binary codec: three modules of one repository.
+GRPC_LEAN_REMOTE = "https://github.com/pb64-lean/grpc-lean-priv.git"
+
+GRPC_LEAN_COMMIT = "a5f56d6ad94a6736abd2f0ca3db73ab0f4132482"
+
 bazel_dep(name = "rules_lean_grpc", version = "0.1.0")
-local_path_override(
+git_override(
     module_name = "rules_lean_grpc",
-    path = "../grpc-lean",
+    commit = GRPC_LEAN_COMMIT,
+    remote = GRPC_LEAN_REMOTE,
+)
+
+bazel_dep(name = "grpc_lean_protobuf", version = "0.1.0")
+git_override(
+    module_name = "grpc_lean_protobuf",
+    commit = GRPC_LEAN_COMMIT,
+    remote = GRPC_LEAN_REMOTE,
+    strip_prefix = "third_party/Lean-zh/protobuf",
+)
+
+bazel_dep(name = "grpc_lean_protobuf_binary", version = "0.1.0")
+git_override(
+    module_name = "grpc_lean_protobuf_binary",
+    commit = GRPC_LEAN_COMMIT,
+    remote = GRPC_LEAN_REMOTE,
+    strip_prefix = "third_party/Lean-zh/binary",
 )
 
 # rules_lean_grpc's own overrides only apply when it is the root module, so we
 # re-declare its dependencies here, including the HTTP/2 foundation.
 bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
-archive_override(
+git_override(
     module_name = "http2-lean",
-    integrity = "sha256-GhJ4sgNpK6ny0QvhjfmcUx0nlb6uVogY8wJYkJp91Ng=",
-    strip_prefix = "http2-lean-6ab07dd24d35a2bcef1cdefadba4c2bd6dd640f7",
-    urls = [
-        "https://github.com/pb64-lean/http2-lean/archive/6ab07dd24d35a2bcef1cdefadba4c2bd6dd640f7.tar.gz",
-    ],
-)
-
-bazel_dep(name = "grpc_lean_protobuf", version = "0.1.0")
-local_path_override(
-    module_name = "grpc_lean_protobuf",
-    path = "../grpc-lean/third_party/Lean-zh/protobuf",
-)
-
-bazel_dep(name = "grpc_lean_protobuf_binary", version = "0.1.0")
-local_path_override(
-    module_name = "grpc_lean_protobuf_binary",
-    path = "../grpc-lean/third_party/Lean-zh/binary",
+    commit = "6ab07dd24d35a2bcef1cdefadba4c2bd6dd640f7",
+    remote = "https://github.com/pb64-lean/http2-lean-priv.git",
 )
 
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
-local_path_override(
+git_override(
     module_name = "tls13-lean",
-    path = "../tls13-lean",
+    commit = "e03f7f58c0f5edd57643f04633da349ca9b759ee",
+    remote = "https://github.com/pb64-lean/tls13-lean-priv.git",
 )
 
 # Proto codegen dependencies.
@@ -93,15 +103,15 @@ use_repo(
     "org_golang_google_protobuf",
 )
 
-# Lean toolchain for protovalidate_lean's OWN builds/tests only (dev_dependency,
-# so it is not forced on consumers). Reuses the pinned nixpkgs + lean overlay
-# from grpc_lean_protobuf, matching the grpc-lean setup.
+# Lean 4.35.0 compiler and standard library, built by Nix from the pin under
+# //nix. The toolchain serves protovalidate_lean's own builds and tests only
+# (dev_dependency), so it is not forced on consumers.
 lean = use_extension("@rules_lean//lean:extensions.bzl", "lean", dev_dependency = True)
 lean.nix_toolchain(
     name = "lean4",
     attr = "lean4_upstream_std",
-    nix_file = "@grpc_lean_protobuf//:nixpkgs.nix",
-    nix_file_deps = ["@grpc_lean_protobuf//:nixpkgs.json"],
+    nix_file = "//nix:toolchain.nix",
+    nix_file_deps = ["//nix:default.nix", "//nix:lean-overlay.nix", "//nix:sources.json"],
 )
 use_repo(lean, "lean4_toolchain")
 

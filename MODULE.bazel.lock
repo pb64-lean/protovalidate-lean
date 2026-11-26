@@ -276,7 +276,7 @@
     "@@googleapis+//:extensions.bzl%switched_rules": {
       "general": {
         "bzlTransitiveDigest": "vG6fuTzXD8MMvHWZEQud0MMH7eoC4GXY0va7VrFFh04=",
-        "usagesDigest": "mzODiZHDGK2gPNpfPqjDmTn2PdgInmgNpfIL3KC2/Ts=",
+        "usagesDigest": "vNl0kMPMnYwcYjCWyievZ/JINB+YHeUV1iDPwi4DoDk=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -443,7 +443,7 @@
     "@@grpc+//bazel:grpc_deps.bzl%grpc_repo_deps_ext": {
       "general": {
         "bzlTransitiveDigest": "akGjSHwFQa378ZpbciduaJiLv9PTZjaJRkj6Cd7F/Bc=",
-        "usagesDigest": "Z26QZp+BO+JA3lXVmiYgAksjiJCi6os73HzdVzGRaw8=",
+        "usagesDigest": "QK8T0oO4C7lZnkWP1GHbAGMfiLuJLk/VBS82Z5NGXpU=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -1219,8 +1219,8 @@
     },
     "@@rules_lean+//lean:extensions.bzl%lean": {
       "general": {
-        "bzlTransitiveDigest": "7UKvpXNwEkQm7rCDj+dn1qidNnYKF4A5ONZ2CfbrHWM=",
-        "usagesDigest": "fqw37ZM6FXjnfWOKCMbUegS9vI7eWLlS/oCp2gB5VKg=",
+        "bzlTransitiveDigest": "yUE386sf/IF42kbW5L/PrxxyfmPnZ7dLeSJAzaE1+kw=",
+        "usagesDigest": "b57oFO0ud7/+Jjidsy4ccFB3LPK2f23bAtoIiKUhZnc=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -1228,21 +1228,17 @@
           "lean4_toolchain": {
             "repoRuleId": "@@rules_lean+//lean:repositories.bzl%lean_nix_toolchain_repository",
             "attributes": {
-              "nix_file": "@@grpc_lean_protobuf+//:nixpkgs.nix",
+              "nix_file": "@@//nix:toolchain.nix",
               "nix_file_deps": [
-                "@@grpc_lean_protobuf+//:nixpkgs.json"
+                "@@//nix:default.nix",
+                "@@//nix:lean-overlay.nix",
+                "@@//nix:sources.json"
               ],
               "attr": "lean4_upstream_std"
             }
           }
         },
-        "recordedRepoMappingEntries": [
-          [
-            "",
-            "grpc_lean_protobuf",
-            "grpc_lean_protobuf+"
-          ]
-        ]
+        "recordedRepoMappingEntries": []
       }
     },
     "@@rules_python+//python/uv:uv.bzl%uv": {

@@ -6,7 +6,8 @@ open Lake DSL
 
 Bazel owns the authoritative build and generated-code pipeline. This package
 lets `lake serve` and editors resolve the hand-written Protovalidate runtime
-and its protobuf dependency from the sibling checkout. Before using Lake,
+and its protobuf dependency from the grpc-lean revision pinned in MODULE.bazel.
+Before using Lake,
 materialize the authorization schema sources under `bazel-bin`:
 
   bazel build --output_groups=lean_srcs \
@@ -18,7 +19,9 @@ materialize the authorization schema sources under `bazel-bin`:
 package «protovalidate-lean» where
   leanOptions := #[⟨`experimental.module, true⟩]
 
-require «rules-lean-grpc» from "../grpc-lean"
+require «rules-lean-grpc» from git
+  "https://github.com/pb64-lean/grpc-lean-priv.git" @
+    "a5f56d6ad94a6736abd2f0ca3db73ab0f4132482"
 
 lean_lib «Protovalidate» where
   srcDir := "lean"

@@ -8,6 +8,7 @@ package leanvalidate
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1230,20 +1231,31 @@ func emitSchemaReconstruction(w *strings.Builder, message *protogen.Message, fie
 			lemmas = append(lemmas, schemaNS+".mapArray_observe_list (make := "+child+".ofPred) (observe := fun item => "+child+".schemaValue item.toBase) (original := "+child+".schemaValue) (preserves := "+child+".schema_observe_ofPred)")
 		}
 	}
+	// A oneof member's payload observation can survive simplification as the
+	// child's own preservation statement; close it with that theorem directly.
+	var memberObservations []string
 	for _, oneof := range oneofs {
 		if oneof.constrained {
 			lemmas = append(lemmas, oneof.validSum+".ofPred", oneof.validSum+".toBase")
 		}
 		for _, member := range oneof.members {
 			if member.nested != nil {
-				lemmas = append(lemmas, validQualified(member.nested.msg)+".schema_observe_ofPred")
+				child := validQualified(member.nested.msg) + ".schema_observe_ofPred"
+				lemmas = append(lemmas, child)
+				if !slices.Contains(memberObservations, child) {
+					memberObservations = append(memberObservations, child)
+				}
 			}
 		}
 	}
 	lemmas = append(lemmas, "Option.map_map", "Array.map_map", "List.map_map", "Function.comp_def")
 	fmt.Fprintf(w, "  all_goals simp_all [%s]\n", strings.Join(lemmas, ", "))
 	fmt.Fprintf(w, "  all_goals simp_all [Protovalidate.mapOption, Protovalidate.mapRequired, Protovalidate.getSome, Protovalidate.subtypeOption, Protovalidate.subtypeRequired, %s]\n\n", strings.Join(lemmas, ", "))
-	w.WriteString("  all_goals repeat' first | assumption | apply And.intro\n\n")
+	closers := "assumption | apply And.intro"
+	for _, observation := range memberObservations {
+		closers += " | exact " + observation + " _ _"
+	}
+	fmt.Fprintf(w, "  all_goals repeat' first | %s\n\n", closers)
 	fmt.Fprintf(w, "noncomputable instance %s.schemaValidatedReflect : %s.Reflect %s :=\n  ⟨fun value => %s.schemaValue value.toBase⟩\n\n", qualified, sourceNS, qualified, qualified)
 }
 
@@ -1578,6 +1590,9 @@ func (fg *fileGen) emitSchemaNativePreservation(w *strings.Builder, message *pro
 					}
 					proof = fmt.Sprintf("(%s.schemaMessage%d_local_preserves %s %s).%s %s", qualified, index, baseVar, strings.Join(args, " "), mode, proof)
 				} else {
+					// simp leaves decidability instances phrased over the original
+					// oneof accessor, so the closing step falls back to `exact`,
+					// which identifies them by unfolding.
 					proof = "(by have result := " + proof + "; "
 					for index, oneof := range oneofs {
 						if oneof.required && oneof.constrained {
@@ -1586,7 +1601,7 @@ func (fg *fileGen) emitSchemaNativePreservation(w *strings.Builder, message *pro
 							proof += fmt.Sprintf("(try simp only [%s.mapOption_selected (selected := case%d)] at result ⊢); (try simp only [%s.mapOption_absent (absent := case%d)] at result ⊢); ", schemaNS, index, schemaNS, index)
 						}
 					}
-					proof += "(try simp only [" + strings.Join(unfold, ", ") + "] at result ⊢); simpa only [" + strings.Join(unfold, ", ") + "] using result)"
+					proof += "(try simp only [" + strings.Join(unfold, ", ") + "] at result ⊢); first | simpa only [" + strings.Join(unfold, ", ") + "] using result | exact result)"
 				}
 			}
 			if forward {

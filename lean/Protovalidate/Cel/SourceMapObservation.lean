@@ -293,8 +293,7 @@ instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [Lawf
     some (Int64.ofNat receiver.value.size) else none
   correct receiver := by
     change RepresentsValue _ (Primitives.signedResult
-      (Cel.Semantics.Signed64.checked (receiver.observation.entries.map
-        fun entry => (reflect entry.1, reflect entry.2)).length))
+      (Cel.Semantics.Signed64.checked (receiver.observation.entries.map _).length))
     rw [List.length_map, receiver.observation.length, ← Cel.Semantics.Signed64.size_preserves]
     simpa only [apply_ite, Option.map_some, Option.map_none] using
       Primitives.signedResult_represents (if receiver.value.size < 9223372036854775808 then
@@ -306,8 +305,7 @@ instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [Lawf
     some (Int64.ofNat receiver.size) else none
   correct receiver := by
     change RepresentsValue _ (Primitives.signedResult
-      (Cel.Semantics.Signed64.checked (receiver.toList.map
-        fun entry => (reflect entry.1, reflect entry.2)).length))
+      (Cel.Semantics.Signed64.checked (receiver.toList.map _).length))
     rw [List.length_map, Std.HashMap.length_toList, ← Cel.Semantics.Signed64.size_preserves]
     simpa only [apply_ite, Option.map_some, Option.map_none] using
       Primitives.signedResult_represents (if receiver.size < 9223372036854775808 then

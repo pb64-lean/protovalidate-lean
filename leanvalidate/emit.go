@@ -1393,7 +1393,10 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		}
 		fmt.Fprintf(w, "  %s.Decision.step (q := %s)\n", runtimeNS, pr.checkText)
 		fmt.Fprintf(w, "    (if %s : %s then .ok %s else .fail %s %s)\n", pr.hyp, pr.checkText, pr.hyp, pr.hyp, violationLit("", pr.rule.GetId(), msg))
-		fmt.Fprintf(w, "    (fun %s => %s.%s) fun %s =>\n", hhName, hhName, pr.name, pr.hyp)
+		// The projection is checked by a tactic so that it meets the rule's
+		// proposition only after every `match` inside it has been elaborated;
+		// checked eagerly, unification unfolds the still-pending proposition.
+		fmt.Fprintf(w, "    (fun %s => by exact %s.%s) fun %s =>\n", hhName, hhName, pr.name, pr.hyp)
 	}
 	fmt.Fprintf(w, "  %s\n", finalOk)
 	w.WriteString("\n")

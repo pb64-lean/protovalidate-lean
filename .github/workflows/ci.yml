@@ -4,6 +4,8 @@ name: ci
 # runners. Weekly schedule matters here: the Go module fetches (proxy.golang.org
 # and the buf.build Go proxy) are not pinned by the Bazel lockfile.
 # NEVER add pull_request here: these jobs run on self-hosted runners.
+# rules_lean, grpc-lean, http2-lean, and tls13-lean are fetched from private
+# repositories, so the runner needs git credentials that can read them.
 
 on:
   push:
@@ -20,5 +22,4 @@ jobs:
   test:
     uses: pb64-lean/.github/.github/workflows/bazel-ci.yml@main
     with:
-      siblings: rules_lean grpc-lean tls13-lean
       post_bazel: "run //:gazelle -- -mode=diff"

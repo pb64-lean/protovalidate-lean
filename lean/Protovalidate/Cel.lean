@@ -29,11 +29,11 @@ counterpart exists (`&&` → `∧`, `size()` → `.size`, `startsWith` →
 /-! ## Dot-notation extensions on core types -/
 
 /-- CEL `size(string)`: the number of Unicode code points (= `String.length`). -/
-def String.size (s : String) : Nat := s.length
+abbrev String.size (s : String) : Nat := s.length
 
 /-- CEL `size(list)` for `List` (repeated fields are `Array`, covered by core
 `Array.size`; this covers list results of intermediate expressions). -/
-def List.size (l : List α) : Nat := l.length
+abbrev List.size (l : List α) : Nat := l.length
 
 instance : GetElem (Array α) Int64 α
     (fun xs i => 0 ≤ i.toInt ∧ i.toInt.toNat < xs.size) where
