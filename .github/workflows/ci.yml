@@ -5,7 +5,7 @@ name: ci
 # and the buf.build Go proxy) are not pinned by the Bazel lockfile.
 # NEVER add pull_request here: these jobs run on self-hosted runners.
 # rules_lean, grpc-lean, http2-lean, and tls13-lean are fetched from private
-# repositories, so the runner needs git credentials that can read them.
+# repositories with the PB64_READ_TOKEN secret, which must be able to read them.
 
 on:
   push:
@@ -18,8 +18,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    uses: pb64-lean/.github/.github/workflows/bazel-ci.yml@main
+    uses: ./.github/workflows/hermetic-bazel.yml
     with:
       post_bazel: "run //:gazelle -- -mode=diff"
+    secrets:
+      PB64_READ_TOKEN: ${{ secrets.PB64_READ_TOKEN }}
