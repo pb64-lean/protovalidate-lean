@@ -1220,7 +1220,7 @@
     "@@rules_lean+//lean:extensions.bzl%lean": {
       "general": {
         "bzlTransitiveDigest": "yUE386sf/IF42kbW5L/PrxxyfmPnZ7dLeSJAzaE1+kw=",
-        "usagesDigest": "b57oFO0ud7/+Jjidsy4ccFB3LPK2f23bAtoIiKUhZnc=",
+        "usagesDigest": "99wuGsB5SVuUVeicNf/n3+qNSwYqu34bvmhF/kFYKZg=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},

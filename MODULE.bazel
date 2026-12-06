@@ -16,58 +16,64 @@ module(
 
 # Base Lean build rules. Overrides are honored only when protovalidate_lean is
 # the root module; downstream consumers supply their own. rules_lean, the gRPC
-# libraries, http2-lean, and tls13-lean come from private repositories that
-# continue the archived public ones, fetched with the local git credentials.
+# libraries, http2-lean, and tls13-lean use public commit archives verified by
+# SHA-256.
 bazel_dep(name = "rules_lean", version = "0.1.0")
-git_override(
+archive_override(
     module_name = "rules_lean",
-    commit = "5843c89c6b7c66f363bc91ead3eff03a7c214915",
-    remote = "https://github.com/pb64-lean/rules_lean-priv.git",
+    integrity = "sha256-aWkbWWh5F12JWogs5HSCC0Catl7gcH3ffzSDAX4Q3mg=",
+    strip_prefix = "rules_lean-8747b217e8a5b1f161cded119b3c337eab5c3527",
+    urls = ["https://github.com/pb64-lean/rules_lean/archive/8747b217e8a5b1f161cded119b3c337eab5c3527.tar.gz"],
 )
 
 # Lean proto/gRPC codegen rules (lean_proto_library etc.), the protobuf
 # runtime, and its binary codec: three modules of one repository.
-GRPC_LEAN_REMOTE = "https://github.com/pb64-lean/grpc-lean-priv.git"
+GRPC_LEAN_URL = "https://github.com/pb64-lean/grpc-lean/archive/f51c7e616d4f283749a19131b3a87168fa4e4ff4.tar.gz"
 
-GRPC_LEAN_COMMIT = "a463ba3ade9e0c4529fee19e59219176424243c9"
+GRPC_LEAN_STRIP_PREFIX = "grpc-lean-f51c7e616d4f283749a19131b3a87168fa4e4ff4"
 
-bazel_dep(name = "rules_lean_grpc", version = "0.1.0")
-git_override(
+GRPC_LEAN_INTEGRITY = "sha256-oSk2zXdeItlagEhtyR8tl6HKbQjH27w/DHzix27D82A="
+
+bazel_dep(name = "rules_lean_grpc", version = "0.2.0")
+archive_override(
     module_name = "rules_lean_grpc",
-    commit = GRPC_LEAN_COMMIT,
-    remote = GRPC_LEAN_REMOTE,
+    integrity = GRPC_LEAN_INTEGRITY,
+    strip_prefix = GRPC_LEAN_STRIP_PREFIX,
+    urls = [GRPC_LEAN_URL],
 )
 
-bazel_dep(name = "grpc_lean_protobuf", version = "0.1.0")
-git_override(
+bazel_dep(name = "grpc_lean_protobuf", version = "0.2.0")
+archive_override(
     module_name = "grpc_lean_protobuf",
-    commit = GRPC_LEAN_COMMIT,
-    remote = GRPC_LEAN_REMOTE,
-    strip_prefix = "third_party/Lean-zh/protobuf",
+    integrity = GRPC_LEAN_INTEGRITY,
+    strip_prefix = GRPC_LEAN_STRIP_PREFIX + "/third_party/Lean-zh/protobuf",
+    urls = [GRPC_LEAN_URL],
 )
 
-bazel_dep(name = "grpc_lean_protobuf_binary", version = "0.1.0")
-git_override(
+bazel_dep(name = "grpc_lean_protobuf_binary", version = "0.2.0")
+archive_override(
     module_name = "grpc_lean_protobuf_binary",
-    commit = GRPC_LEAN_COMMIT,
-    remote = GRPC_LEAN_REMOTE,
-    strip_prefix = "third_party/Lean-zh/binary",
+    integrity = GRPC_LEAN_INTEGRITY,
+    strip_prefix = GRPC_LEAN_STRIP_PREFIX + "/third_party/Lean-zh/binary",
+    urls = [GRPC_LEAN_URL],
 )
 
 # rules_lean_grpc's own overrides only apply when it is the root module, so we
 # re-declare its dependencies here, including the HTTP/2 foundation.
 bazel_dep(name = "http2-lean", version = "0.1.0", repo_name = "http2_lean")
-git_override(
+archive_override(
     module_name = "http2-lean",
-    commit = "6ab07dd24d35a2bcef1cdefadba4c2bd6dd640f7",
-    remote = "https://github.com/pb64-lean/http2-lean-priv.git",
+    integrity = "sha256-GhJ4sgNpK6ny0QvhjfmcUx0nlb6uVogY8wJYkJp91Ng=",
+    strip_prefix = "http2-lean-6ab07dd24d35a2bcef1cdefadba4c2bd6dd640f7",
+    urls = ["https://github.com/pb64-lean/http2-lean/archive/6ab07dd24d35a2bcef1cdefadba4c2bd6dd640f7.tar.gz"],
 )
 
 bazel_dep(name = "tls13-lean", version = "0.1.0", repo_name = "tls13_lean")
-git_override(
+archive_override(
     module_name = "tls13-lean",
-    commit = "8c434ee6d7915489a522667aa6f409e39cd38f61",
-    remote = "https://github.com/pb64-lean/tls13-lean-priv.git",
+    integrity = "sha256-EQVkrho0BefZq1mJ2cajwfmXteKNPfBMoJwLa1wQO+0=",
+    strip_prefix = "tls13-lean-8cf6e56b95b6804feed0d2c453c093ee623ec895",
+    urls = ["https://github.com/pb64-lean/tls13-lean/archive/8cf6e56b95b6804feed0d2c453c093ee623ec895.tar.gz"],
 )
 
 # Proto codegen dependencies.

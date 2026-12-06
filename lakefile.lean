@@ -20,8 +20,8 @@ package «protovalidate-lean» where
   leanOptions := #[⟨`experimental.module, true⟩]
 
 require «rules-lean-grpc» from git
-  "https://github.com/pb64-lean/grpc-lean-priv.git" @
-    "a463ba3ade9e0c4529fee19e59219176424243c9"
+  "https://github.com/pb64-lean/grpc-lean.git" @
+    "f51c7e616d4f283749a19131b3a87168fa4e4ff4"
 
 lean_lib «Protovalidate» where
   srcDir := "lean"
