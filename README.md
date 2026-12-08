@@ -10,8 +10,8 @@ Bazel fetches public GitHub archives for `rules_lean`, `grpc-lean` (including
 its protobuf runtime and binary codec modules), `http2-lean`, and `tls13-lean`.
 `MODULE.bazel` pins each archive to a commit and verifies it with SHA-256
 integrity. Lake pins its dependencies by commit using public GitHub URLs.
-Bazel builds with a Nix-built Lean 4.35.0 pinned under `nix/`. The checked-in
-`lean-toolchain` names the same release for Lake and editors.
+Bazel uses the Lean 4.35.0 toolchain from `@rules_lean//nix:toolchain.nix`.
+The checked-in `lean-toolchain` names the same release for Lake and editors.
 
 Rather than a procedural CEL evaluator, each CEL-annotated field gets a **Lean
 subtype**: a refinement of the plain field type by the proposition the CEL

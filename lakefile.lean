@@ -21,7 +21,7 @@ package «protovalidate-lean» where
 
 require «rules-lean-grpc» from git
   "https://github.com/pb64-lean/grpc-lean.git" @
-    "f51c7e616d4f283749a19131b3a87168fa4e4ff4"
+    "b1389a965a82338afa5ac8d5501de11e510acdc8"
 
 lean_lib «Protovalidate» where
   srcDir := "lean"
