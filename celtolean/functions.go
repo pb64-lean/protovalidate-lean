@@ -43,7 +43,7 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 				return piece{text: text, prec: precAtom, kind: kBool}, nil
 			}
 		}
-		if t.thisFields != nil && sel.Operand().Kind() == ast.IdentKind && sel.Operand().AsIdent() == "this" {
+		if t.isThisField(sel) {
 			// Message-field mode: the caller supplied the field's exact
 			// presence semantics (Option, non-default, non-empty, oneof case).
 			ref, ok := t.thisFields[sel.FieldName()]
@@ -63,18 +63,17 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 		// presence delegates to the generated has_<field> predicate, which
 		// encodes CEL's per-category semantics (case test, isSome, non-empty,
 		// non-default). Intermediate path hops default-traverse as usual.
-		if opPath, ok := t.pathOf(sel.Operand()); ok && t.pathAttrs[opPath] == PathMapSelect {
+		op, err := t.selectOperand(sel)
+		if err != nil {
+			return piece{}, err
+		}
+		if op.key != nil {
 			// has(m.key) on a map: CEL presence of the key.
-			op, err := t.selectOperand(sel, false)
-			if err != nil {
-				return piece{}, err
-			}
 			text := "(" + op.at(precApp+1) + "[" + leanString(sel.FieldName()) + "]?).isSome"
 			return piece{text: text, prec: precAtom, kind: kBool, guards: op.guards}, nil
 		}
-		op, err := t.selectOperand(sel, true)
-		if err != nil {
-			return piece{}, err
+		if t.comparingNull && t.originType(t.origins[args[0].ID()]).carrier() == "" {
+			return piece{}, fmt.Errorf("unsupported: unresolved field in has()")
 		}
 		text := op.at(precApp+1) + "." + leanIdent("has_"+sel.FieldName())
 		return piece{text: text, prec: precAtom, kind: kBool, guards: op.guards}, nil
@@ -85,7 +84,7 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	// sole argument as the receiver.
 	globalUnary := map[string]bool{
 		"size": true, "int": true, "uint": true, "double": true, "bool": true,
-		"string": true, "bytes": true, "dyn": true, "timestamp": true, "duration": true,
+		"string": true, "bytes": true, "timestamp": true, "duration": true,
 	}
 	recvExpr, restArgs := ast.Expr(nil), args
 	if c.IsMemberFunction() {
@@ -100,11 +99,18 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
+	recv = t.boolify(recv)
 	rest := make([]piece, len(restArgs))
 	for i, a := range restArgs {
 		if rest[i], err = t.expr(a); err != nil {
 			return piece{}, err
 		}
+		// Ordinary calls are strict. Preserve the definedness guard when a
+		// Boolean argument is materialized, before selecting an overload.
+		rest[i] = t.boolify(rest[i])
+	}
+	if t.comparingNull && !t.validCallOperands(fn, recv, rest) {
+		return piece{}, fmt.Errorf("no matching overload for CEL %s() in a null comparison", fn)
 	}
 
 	allGuards := func() []guard {
@@ -124,12 +130,27 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 		}
 		return piece{text: strings.Join(parts, " "), prec: precApp, kind: k, guards: allGuards()}
 	}
+	// The format helpers take an Int version or sign. Bare literals infer
+	// Int directly. Convert fixed-width values only after CEL evaluation.
+	formatApp := func(field string) piece {
+		if len(rest) > 0 && (rest[0].dom == domI64 || rest[0].dom == domI32) {
+			rest[0].text, rest[0].prec = rest[0].at(precApp+1)+".toInt", precAtom
+		}
+		return dotApp(field, kBool, rest...)
+	}
 	celApp := func(name string, k kind, args ...piece) piece {
 		parts := []string{"Cel." + name, recv.at(precApp + 1)}
 		for _, a := range args {
 			parts = append(parts, a.at(precApp+1))
 		}
 		return piece{text: strings.Join(parts, " "), prec: precApp, kind: k, guards: allGuards()}
+	}
+
+	// Overloaded conversions need the source numeral's CEL type for both
+	// the validity check and the conversion. Lean otherwise defaults to Nat.
+	switch fn {
+	case "int", "uint", "double", "string":
+		recv = t.numericValue(recv)
 	}
 
 	switch {
@@ -176,36 +197,49 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 
 	// -- Type conversions ----------------------------------------------------
 	case fn == "int" && len(rest) == 0:
-		recv = t.widenFloat(recv)
 		p := celApp("toInt", kTerm)
 		p.guards = append(p.guards, t.newGuard("Cel.toIntOk "+recv.at(precApp+1)))
 		p.dom = domI64
 		return p, nil
 	case fn == "uint" && len(rest) == 0:
-		recv = t.widenFloat(recv)
 		p := celApp("toUInt", kTerm)
 		p.guards = append(p.guards, t.newGuard("Cel.toUIntOk "+recv.at(precApp+1)))
 		p.dom = domU64
 		return p, nil
 	case fn == "double" && len(rest) == 0:
+		// Lean's ToDouble instances cover numeric inputs only. Use CEL's
+		// own conversion for string literals. On failure the Float is
+		// unreachable, but its guard must stay local to the selected arm.
+		if t.comparingNull && recv.dom == nil {
+			lit, ok := stringLiteral(unwrapDyn(recvExpr))
+			if !ok {
+				return piece{}, fmt.Errorf("unsupported: double() in a null comparison requires a numeric value or a string literal")
+			}
+			value, valid := types.String(lit).ConvertToType(types.DoubleType).(types.Double)
+			p := atom(leanFloat(float64(value)), kTerm).typed(valueType{dom: domF64})
+			if !valid {
+				p.guards = []guard{t.newGuard("False")}
+			}
+			return p, nil
+		}
 		p := celApp("toDouble", kTerm)
 		p.dom = domF64
 		return p, nil
 	case fn == "bool" && len(rest) == 0:
-		recv = t.boolify(recv)
 		p := celApp("toBool", kBool)
 		p.guards = append(p.guards, t.newGuard("Cel.toBoolOk "+recv.at(precApp+1)))
 		return p, nil
 	case fn == "string" && len(rest) == 0:
-		recv = t.boolify(recv)
 		p := celApp("toString", kTerm)
+		p.scalar = PathString
 		p.guards = append(p.guards, t.newGuard("Cel.toStringOk "+recv.at(precApp+1)))
 		p.noArithErr = true
 		return p, nil
 	case fn == "bytes" && len(rest) == 0:
-		return proj("toUTF8", kTerm), nil
-	case fn == "dyn" && len(rest) == 0:
-		return recv, nil
+		if recv.scalar == PathBytes {
+			return recv, nil
+		}
+		return proj("toUTF8", kTerm).typed(valueType{scalar: PathBytes}), nil
 	case fn == "timestamp" && len(rest) == 0:
 		// Fold literal arguments at translation time so the proposition
 		// carries a computable constant rather than a runtime parse.
@@ -213,6 +247,7 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 			return foldTimestamp(lit)
 		}
 		p := celApp("timestamp", kTerm)
+		p.scalar = PathTimestamp
 		p.guards = append(p.guards, t.newGuard("Cel.timestampOk "+recv.at(precApp+1)))
 		return p, nil
 	case fn == "duration" && len(rest) == 0:
@@ -220,19 +255,18 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 			return foldDuration(lit)
 		}
 		p := celApp("duration", kTerm)
+		p.scalar = PathDuration
 		p.guards = append(p.guards, t.newGuard("Cel.durationOk "+recv.at(precApp+1)))
 		return p, nil
 
 	// -- protovalidate extensions ---------------------------------------------
 	case fn == "unique" && len(rest) == 0:
 		left, right := "a", "b"
-		if path, known := t.pathOf(recvExpr); known {
-			switch t.pathAttrs[IterElem(path)] {
-			case PathEnumInt:
-				left, right = "a.toInt32", "b.toInt32"
-			case PathFloat:
-				left, right = "a.toFloat", "b.toFloat"
-			}
+		switch elem := recv.iterated(); {
+		case elem.enum:
+			left, right = "a.toInt32", "b.toInt32"
+		case elem.dom == domF32:
+			left, right = "a.toFloat", "b.toFloat"
 		}
 		return piece{text: "Cel.uniqueBy (fun a b => " + left + " == " + right + ") (Cel.toList " + recv.at(precApp+1) + ")",
 			prec: precApp, kind: kProp, guards: allGuards()}, nil
@@ -241,7 +275,7 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	case fn == "isInf" && len(rest) == 0:
 		return proj("isInf", kBool), nil
 	case fn == "isInf" && len(rest) == 1:
-		return dotApp("isInfSign", kBool, rest[0]), nil
+		return formatApp("isInfSign"), nil
 	case fn == "isEmail" && len(rest) == 0:
 		return proj("isEmail", kBool), nil
 	case fn == "isHostname" && len(rest) == 0:
@@ -251,14 +285,14 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	case fn == "isUriRef" && len(rest) == 0:
 		return proj("isUriRef", kBool), nil
 	case fn == "isIp" && len(rest) <= 1:
-		return dotApp("isIp", kBool, rest...), nil
+		return formatApp("isIp"), nil
 	case fn == "isIpPrefix" && len(rest) <= 2:
 		if len(rest) == 1 && rest[0].kind == kBool {
 			// Single-bool overload isIpPrefix(strict); version stays default.
 			named := piece{text: "(strict := " + rest[0].text + ")", prec: precAtom, kind: kBool}
 			return dotApp("isIpPrefix", kBool, named), nil
 		}
-		return dotApp("isIpPrefix", kBool, rest...), nil
+		return formatApp("isIpPrefix"), nil
 	case fn == "isHostAndPort" && len(rest) == 1:
 		return dotApp("isHostAndPort", kBool, rest[0]), nil
 
@@ -267,6 +301,54 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	}
 
 	return piece{}, t.unsupported(fn)
+}
+
+// A null test can erase the application that normally lets Lean check
+// receiver and argument types. Only admit known overloads in that context.
+// The renderer checks arity and the partial conversions themselves.
+func (t *translator) validCallOperands(fn string, recv piece, args []piece) bool {
+	str := recv.scalar == PathString
+	number := numericFamily(recv)
+	switch fn {
+	case "size":
+		return str || recv.scalar == PathBytes || recv.elem != nil
+	case "contains", "startsWith", "endsWith":
+		if len(args) != 1 {
+			return false
+		}
+		if fn == "contains" && recv.elem != nil && recv.key == nil {
+			return checkCarriers(fn, t.normalize(recv).indexed(), t.collectionValue(args[0]).valueType) == nil
+		}
+		return (str || recv.scalar == PathBytes) && args[0].scalar == recv.scalar
+	case "matches":
+		return str && len(args) == 1 && args[0].scalar == PathString
+	case "int", "uint", "double":
+		return str || number != ""
+	case "bool":
+		return str || recv.scalar == PathBool
+	case "string":
+		return str || number != "" || recv.scalar == PathBool || recv.scalar == PathBytes
+	case "bytes":
+		return str || recv.scalar == PathBytes
+	case "timestamp", "duration", "isEmail", "isHostname", "isUri", "isUriRef":
+		return str
+	case "unique":
+		return recv.elem != nil && recv.key == nil
+	case "isNan":
+		return number == "Float"
+	case "isInf":
+		return number == "Float" && (len(args) == 0 || numericFamily(args[0]) == "Int64")
+	case "isIp":
+		return str && (len(args) == 0 || numericFamily(args[0]) == "Int64")
+	case "isIpPrefix":
+		if len(args) == 0 || len(args) == 1 && args[0].scalar == PathBool {
+			return str
+		}
+		return str && numericFamily(args[0]) == "Int64" && (len(args) == 1 || args[1].scalar == PathBool)
+	case "isHostAndPort":
+		return str && len(args) == 1 && args[0].scalar == PathBool
+	}
+	return false
 }
 
 func stringLiteral(e ast.Expr) (string, bool) {
@@ -297,7 +379,7 @@ func foldTimestamp(lit string) (piece, error) {
 		return piece{}, fmt.Errorf("timestamp literal %q is outside the CEL range", lit)
 	}
 	text := "Cel.Timestamp.mk " + leanIntArg(ts.Unix()) + " " + leanIntArg(int64(ts.Nanosecond()))
-	return piece{text: text, prec: precApp, kind: kTerm}, nil
+	return piece{text: text, prec: precApp, kind: kTerm, valueType: valueType{scalar: PathTimestamp}}, nil
 }
 
 func foldDuration(lit string) (piece, error) {
@@ -309,7 +391,7 @@ func foldDuration(lit string) (piece, error) {
 	secs := int64(d / time.Second)
 	nanos := int64(d % time.Second)
 	text := "Cel.Duration.mk " + leanIntArg(secs) + " " + leanIntArg(nanos)
-	return piece{text: text, prec: precApp, kind: kTerm}, nil
+	return piece{text: text, prec: precApp, kind: kTerm, valueType: valueType{scalar: PathDuration}}, nil
 }
 
 func (t *translator) unsupported(fn string) error {
@@ -347,23 +429,30 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
+	if t.comparingNull && recv.elem == nil {
+		return piece{}, fmt.Errorf("CEL %s() requires a list or map", fn)
+	}
 
-	// The comprehension variable would capture the substitution for `this` if
-	// it shares its (root) identifier — rename the comprehension variable,
-	// since the substitution text is fixed by the caller.
+	// Keep free names in substitutions (including presence tests) and outer
+	// binders distinct from the element, even after alpha-renaming.
 	emitted := v
-	if v == t.varRoot {
+	if t.ambient[v] || len(t.bound[v]) > 0 {
 		emitted = freshName(v, t.used)
 		t.used[emitted] = true
 	}
 	// The binder ranges over the receiver's elements (a map's keys), so it
 	// inherits their descriptor typing: literals it meets are range-checked
 	// against the element domain and enum elements get their integer view.
-	elemPath, elemKnown := "", false
-	if p, ok := t.pathOf(c.Target()); ok {
-		elemPath, elemKnown = IterElem(p), true
+	_, direct := t.pathOf(c.Target())
+	if recv.list {
+		recv.text, recv.prec, recv.list = recv.at(precApp+1)+".toArray", precAtom, false
 	}
-	t.bound[v] = append(t.bound[v], binding{lean: emitted, path: elemPath, known: elemKnown})
+	if recv.key != nil && (recv.key.dom != nil || (fn != "all" && fn != "exists")) {
+		// Map comprehensions iterate over keys. Array operations on the
+		// resulting sequence must not dispatch to HashMap.map or filter.
+		recv.text, recv.prec = "(Cel.toList "+recv.at(precApp+1)+").toArray", precAtom
+	}
+	t.bound[v] = append(t.bound[v], binding{lean: emitted, direct: direct, typ: recv.iterated()})
 	defer func() { t.bound[v] = t.bound[v][:len(t.bound[v])-1] }()
 
 	body := func(e ast.Expr, adapt func(piece) piece) (piece, error) {
@@ -371,7 +460,21 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 		if err != nil {
 			return piece{}, err
 		}
+		if t.comparingNull && (fn != "map" || e.ID() != args[len(args)-1].ID()) && p.scalar != PathBool {
+			return piece{}, fmt.Errorf("CEL %s() requires a Bool predicate", fn)
+		}
 		return adapt(p), nil
+	}
+	// Let Lean infer computed sequence types before it synthesizes
+	// Decidable for a quantified predicate. A lambda may occur anywhere
+	// inside the sequence, including in an element of a list literal.
+	quantify := func(q, predicate string) string {
+		source, prefix := recv.at(precCmp+1), ""
+		if !direct && recv.elem != nil && recv.key == nil {
+			source = freshName("elements", t.used)
+			prefix = "let " + source + " := " + recv.text + "; "
+		}
+		return prefix + q + " " + leanIdent(emitted) + " ∈ " + source + ", " + predicate
 	}
 	// hoistBodyGuards relocates a lambda body's pending guards. Dependent
 	// guards (getElem proofs) cannot leave the body — error. Arithmetic
@@ -397,7 +500,7 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 		if selected != nil {
 			condition = t.liftProp(*selected).at(precArrow+1) + " → " + condition
 		}
-		hoisted := t.newGuard("(∀ " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + condition + ")")
+		hoisted := t.newGuard("(" + quantify("∀", condition) + ")")
 		return p, []guard{hoisted}, nil
 	}
 	hoistBodyGuards := func(p piece) (piece, []guard, error) {
@@ -419,14 +522,14 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			dual = "∀"
 		}
 		out := piece{
-			text:   q + " " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + p.text,
+			text:   quantify(q, p.text),
 			prec:   precLow,
 			kind:   kProp,
 			guards: recv.guards,
 		}
 		if p.falsehood != nil {
 			out.falsehood = &piece{
-				text: dual + " " + leanIdent(emitted) + " ∈ " + recv.at(precCmp+1) + ", " + t.falseBranch(p).text,
+				text: quantify(dual, t.falseBranch(p).text),
 				prec: precLow, kind: kProp,
 			}
 		}
@@ -457,10 +560,11 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			return piece{}, err
 		}
 		return piece{
-			text:   recv.at(precApp+1) + ".filter " + lambda(p),
-			prec:   precApp,
-			kind:   kTerm,
-			guards: append(append([]guard{}, recv.guards...), hoisted...),
+			text:      recv.at(precApp+1) + ".filter " + lambda(p),
+			prec:      precApp,
+			kind:      kTerm,
+			guards:    append(append([]guard{}, recv.guards...), hoisted...),
+			valueType: arrayOf(recv.iterated()),
 		}, nil
 	case "map":
 		if len(args) == 3 {
@@ -468,7 +572,7 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			if err != nil {
 				return piece{}, err
 			}
-			mapped, err := body(args[2], func(p piece) piece { return p })
+			mapped, err := body(args[2], t.collectionValue)
 			if err != nil {
 				return piece{}, err
 			}
@@ -483,9 +587,10 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			filtered := piece{text: recv.at(precApp+1) + ".filter " + lambda(pred), prec: precApp, kind: kTerm}
 			guards := append(append([]guard{}, recv.guards...), hoistedP...)
 			guards = append(guards, hoistedM...)
-			return piece{text: filtered.at(precApp+1) + ".map " + lambda(mapped), prec: precApp, kind: kTerm, guards: guards}, nil
+			return piece{text: filtered.at(precApp+1) + ".map " + lambda(mapped), prec: precApp, kind: kTerm, guards: guards,
+				valueType: arrayOf(mapped.valueType)}, nil
 		}
-		mapped, err := body(args[1], func(p piece) piece { return p })
+		mapped, err := body(args[1], t.collectionValue)
 		if err != nil {
 			return piece{}, err
 		}
@@ -494,10 +599,11 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 			return piece{}, err
 		}
 		return piece{
-			text:   recv.at(precApp+1) + ".map " + lambda(mapped),
-			prec:   precApp,
-			kind:   kTerm,
-			guards: append(append([]guard{}, recv.guards...), hoisted...),
+			text:      recv.at(precApp+1) + ".map " + lambda(mapped),
+			prec:      precApp,
+			kind:      kTerm,
+			guards:    append(append([]guard{}, recv.guards...), hoisted...),
+			valueType: arrayOf(mapped.valueType),
 		}, nil
 	}
 	return piece{}, t.unsupported(fn)

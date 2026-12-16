@@ -70,6 +70,8 @@ lean_assurance_test(
         "authz.example.v1.Valid.ExampleService.LookupValidatePolicy_sound": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest} {evidence : Protovalidate.Authz.Evidence (authz.«example».v1.Valid.ExampleService.LookupPolicy principal request)}, authz.«example».v1.Valid.ExampleService.LookupValidatePolicy principal request = Except.ok evidence → authz.«example».v1.Valid.ExampleService.LookupPolicy principal request",
         "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_complete": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest}, authz.«example».v1.Valid.ExampleService.WatchPolicy principal request → (authz.«example».v1.Valid.ExampleService.WatchValidatePolicy principal request).isOk",
         "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_sound": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Valid.LookupRequest} {evidence : Protovalidate.Authz.Evidence (authz.«example».v1.Valid.ExampleService.WatchPolicy principal request)}, authz.«example».v1.Valid.ExampleService.WatchValidatePolicy principal request = Except.ok evidence → authz.«example».v1.Valid.ExampleService.WatchPolicy principal request",
+        "authz.example.v1.Valid.SelectionService.SelectValidatePolicy_complete": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Selection}, authz.«example».v1.Valid.SelectionService.SelectPolicy principal request → (authz.«example».v1.Valid.SelectionService.SelectValidatePolicy principal request).isOk",
+        "authz.example.v1.Valid.SelectionService.SelectValidatePolicy_sound": "∀ {principal : pb64.authz.v1.Valid.Principal} {request : authz.«example».v1.Selection} {evidence : Protovalidate.Authz.Evidence (authz.«example».v1.Valid.SelectionService.SelectPolicy principal request)}, authz.«example».v1.Valid.SelectionService.SelectValidatePolicy principal request = Except.ok evidence → authz.«example».v1.Valid.SelectionService.SelectPolicy principal request",
     },
     principal_theorems = [
         "authz.example.v1.Valid.ExampleService.CreateValidatePolicy_sound",
@@ -78,6 +80,8 @@ lean_assurance_test(
         "authz.example.v1.Valid.ExampleService.LookupValidatePolicy_complete",
         "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_sound",
         "authz.example.v1.Valid.ExampleService.WatchValidatePolicy_complete",
+        "authz.example.v1.Valid.SelectionService.SelectValidatePolicy_sound",
+        "authz.example.v1.Valid.SelectionService.SelectValidatePolicy_complete",
     ],
     unaudited_module_prefixes = [
         "AuthzExampleLean",

@@ -3,6 +3,7 @@ package celtolean
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,8 +16,12 @@ import (
 // original CEL environment. ObservationSimp contains descriptor projection,
 // presence, default, and input-observation definitions available to Lean.
 type CertificateOptions struct {
-	Native                string
-	Environment           string
+	Native      string
+	Environment string
+	// EvaluationTimestamp names a Lean timestamp supplied explicitly to
+	// the theorem, with a Clock observation for the native environment.
+	// Ordinary validator generation has no clock and rejects free `now`.
+	EvaluationTimestamp   string
 	ObservationSimp       []string
 	ObservationCases      []string
 	ObservationOneofs     []string
@@ -28,6 +33,7 @@ type CertificateOptions struct {
 // The original parse tree, emitted predicate, and proof term are independent
 // inputs to that kernel check; an incorrect translation cannot satisfy it.
 type CertificateDescription struct {
+	Var          string // actual Lean binder, after avoiding capture by CEL variables
 	Source       *SourceDescription
 	Predicate    string
 	Proof        string
@@ -37,11 +43,13 @@ type CertificateDescription struct {
 // Certify emits an original-source-indexed compositional Lean certificate.
 // It does not change the executable translation or assume its correctness.
 func Certify(original string, translation Options, proof CertificateOptions) (*CertificateDescription, error) {
-	translated, err := Translate(original, translation)
+	root, err := parseCEL(original)
 	if err != nil {
 		return nil, err
 	}
-	root, err := parseCEL(original)
+	t := newTranslator(root, translation, proof.EvaluationTimestamp)
+	t.exprTypes = make(map[int64]valueType)
+	translated, err := t.translate(root, original)
 	if err != nil {
 		return nil, err
 	}
@@ -51,12 +59,8 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	if proof.Environment == "" {
 		proof.Environment = "environment"
 	}
-	used := map[string]bool{}
-	collectIdents(root, used)
-	t := &translator{varName: translated.Var, varRoot: strings.SplitN(translated.Var, ".", 2)[0],
-		thisFields: translation.ThisFields, pathFields: translation.PathFields,
-		pathAttrs: translation.PathAttrs, used: used, bound: map[string][]binding{},
-		warned: map[string]bool{}, regexes: map[string]bool{}}
+	reserveNames(t.used, proof.Native)
+	reserveNames(t.used, proof.Environment)
 	b := certificateBuilder{translator: t, options: proof, requirements: map[string]bool{}}
 	certificate, err := b.expression(root, translated.Source.Depth, proof.Environment)
 	if err != nil {
@@ -78,15 +82,17 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	body.WriteString("    Cel.Source.Compiler.ternary, Cel.Source.Compiler.memberTernary, Cel.Source.Compiler.Ternary.run,\n")
 	body.WriteString("    Cel.Source.Compiler.ElementEquality.compare, Cel.toList, Cel.CollectionList.toList,\n")
 	body.WriteString("    Cel.Source.Compiler.membership, Cel.Source.Compiler.Elements.values, Cel.containsBy,\n")
-	body.WriteString("    Cel.Source.Compiler.MembershipEquality.compare,\n")
-	body.WriteString("    Cel.Source.Compiler.mapSelect, Cel.Source.Compiler.mapHas,\n")
+	body.WriteString("    Cel.Source.Compiler.MembershipEquality.compare, Cel.Source.Compiler.RecursiveEq.compare,\n")
+	body.WriteString("    Cel.Source.Compiler.mapSelect, Cel.Source.Compiler.mapHas, Cel.Source.Compiler.emptyMap,\n")
+	body.WriteString("    Cel.Source.Compiler.asObservedMap, Cel.Source.Compiler.AsObservedMap.observe,\n")
+	body.WriteString("    Cel.Source.Compiler.ObservedMap.map, Cel.Source.Compiler.ObservedMap.rekey,\n")
 	body.WriteString("    Cel.Source.Compiler.observedMapMembership, Cel.Source.Compiler.ObservedMap.ofList,\n")
 	body.WriteString("    Cel.Source.Compiler.PairSequenceCertificate.nil, Cel.Source.Compiler.PairSequenceCertificate.cons, Cel.Source.Compiler.PairSequenceCertificate.finish,\n")
 	body.WriteString("    Cel.Source.Compiler.all, Cel.Source.Compiler.exists,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.input, Cel.Source.ValueCertificate.literal,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.unary, Cel.Source.ValueCertificate.binary,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.notEqual,\n")
-	body.WriteString("    Cel.Source.ValueCertificate.select,\n")
+	body.WriteString("    Cel.Source.ValueCertificate.selectPath,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.dyn, Cel.Source.ValueCertificate.listMap, Cel.Source.ValueCertificate.listFilter,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.existsOne, Cel.Source.ValueCertificate.existsOneAlias,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.filteredMap,\n")
@@ -104,33 +110,59 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	body.WriteString("  clear certificate\n")
 	body.WriteString("  try simp only [Option.bind_some, Option.bind_none, Option.map_some, Option.map_none]\n")
 	body.WriteString("  try simp only [Cel.Semantics.array_index_preserves, Cel.Semantics.list_index_preserves, Cel.Semantics.index]\n")
-	body.WriteString("  try simp only [Cel.Source.Compiler.option_mapM_guard, Cel.Source.Compiler.option_filterM_guard, Cel.Source.Compiler.option_filterM_some, Array.toList_map, Array.toList_filter, Cel.Source.Compiler.array_filter_length, Array.size_map, List.length_map]\n")
-	body.WriteString("  repeat' (first | (solve | simp_all) | (split <;> simp_all))\n")
+	body.WriteString("  try simp only [Cel.Source.Compiler.option_mapM_guard, Cel.Source.Compiler.option_mapM_some, Cel.Source.Compiler.option_filterM_guard, Cel.Source.Compiler.option_filterM_some, ← Array.isEqv_toList, Array.toList_map, Array.toList_filter, Cel.Source.Compiler.array_filter_length, Array.size_map, List.length_map]\n")
+	body.WriteString("  try (solve | simp only [Cel.Source.Compiler.isEqv_listCompare, Cel.Source.Compiler.listCompare, List.length_map, List.zip_map, List.all_map, Function.comp_def, Prod.map, Array.toList_map] <;> simp_all)\n")
+	if b.listMembership {
+		// Normalize both comparisons under List.any before simplifying the
+		// lookup guards. Otherwise simp can expose two unrelated witnesses.
+		body.WriteString(`  try (solve | simp only [bind, Option.bind, pure, ↓reduceIte, Cel.Source.Compiler.AsList.toList,
+    List.any_map, Function.comp_def, id_eq, Option.some.injEq, ← Array.beq_toList, Array.toList_map,
+    Cel.Source.Compiler.beq_listCompare, Cel.Source.Compiler.isEqv_listCompare,
+    Cel.Source.Compiler.listCompare_map_left, Cel.Source.Compiler.listCompare_map_right,
+    Cel.Source.Compiler.listCompare_cons_left, Cel.Source.Compiler.listCompare_nil_left,
+    Cel.Source.Compiler.numeric_equal_signed, Cel.Source.Compiler.numeric_equal_unsigned, ← Bool.beq_eq_decide_eq])
+  try simp only [Cel.Source.Compiler.numeric_equal_signed, Cel.Source.Compiler.numeric_equal_unsigned,
+    ← Bool.beq_eq_decide_eq, ← Cel.Source.Compiler.beq_listCompare]
+`)
+	}
+	// Match option binds to executable lookup guards before simp expands
+	// a rebuilt map's membership into dependent existential witnesses.
+	body.WriteString("  try (solve | simp only [↓reduceIte, Option.bind_some, Option.map_some, Bool.true_eq_false, ← Cel.Source.Compiler.option_guard, Option.bind_eq_some_iff, Option.some.injEq, decide_eq_true_eq, beq_iff_eq])\n")
+	body.WriteString("  repeat' (first | (solve | simp_all [Cel.Source.Compiler.option_bool_guard]) | (split <;> simp_all [Cel.Source.Compiler.option_bool_guard]))\n")
 	body.WriteString("  all_goals try subst_vars\n")
-	body.WriteString("  all_goals try simp_all [Cel.Semantics.BooleanPredicates.error, Cel.uniqueBy, List.pairwise_map, Cel.floatEq, String.size, Int32.le_iff_toInt_le, Int32.lt_iff_toInt_lt, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, ← UInt32.toNat_inj, ← UInt64.toNat_inj]\n")
+	body.WriteString("  all_goals try simp_all [Cel.Source.Compiler.listCompare, Cel.Semantics.BooleanPredicates.error, Cel.uniqueBy, List.pairwise_map, Cel.floatEq, String.size, Int32.le_iff_toInt_le, Int32.lt_iff_toInt_lt, Int64.le_iff_toInt_le, Int64.lt_iff_toInt_lt, ← UInt32.toNat_inj, ← UInt64.toNat_inj]\n")
 	body.WriteString("  all_goals try simp only [and_assoc, exists_and_left, exists_and_right, exists_eq_left]\n")
 	body.WriteString("  all_goals try simp only [Option.bind_eq_some_iff, Option.some.injEq, getElem?_eq_some_iff, exists_and_left, exists_and_right, exists_eq_left]\n")
 	body.WriteString("  all_goals try simp +contextual (disch := omega) [Cel.Source.Compiler.bounded_bmod, exists_prop_of_true]\n")
 	body.WriteString("  all_goals try grind\n")
 	body.WriteString("  all_goals try (solve | simp [← Int32.toInt_inj, ← Int64.toInt_inj] <;> rfl)\n")
 	body.WriteString("  all_goals try rfl\n")
+	// Discharge closed arithmetic guards for constant-only expressions.
+	body.WriteString("  all_goals try (solve | simp_all +decide)\n")
+	body.WriteString("  all_goals try (solve | simp [← Array.toList_inj])\n")
+	if b.listMembership {
+		body.WriteString("  all_goals try (solve | simp [← Array.eq_toArray, Array.mem_iff_getElem, eq_comm])\n")
+	}
 	body.WriteString("  all_goals omega\n")
 	requirements := make([]string, 0, len(b.requirements))
 	for requirement := range b.requirements {
-		if requirement != "Cel.Source.Compiler.FloatingClassification" {
+		switch requirement {
+		case "Cel.Source.Compiler.Clock":
+			requirement += " " + proof.Native + " " + proof.EvaluationTimestamp
+		case "Cel.Source.Compiler.FloatingClassification":
+		default:
 			requirement += " " + proof.Native
 		}
 		requirements = append(requirements, requirement)
 	}
 	sort.Strings(requirements)
-	return &CertificateDescription{Source: translated.Source, Predicate: translated.Lean, Proof: body.String(), Requirements: requirements}, nil
+	return &CertificateDescription{Var: translated.Var, Source: translated.Source, Predicate: translated.Lean, Proof: body.String(), Requirements: requirements}, nil
 }
 
 type certificatePiece struct {
-	text        string
-	boolean     bool
-	floating    bool
-	observedMap bool
+	text     string
+	boolean  bool
+	floating bool
 }
 
 func (p certificatePiece) asBoolean() certificatePiece {
@@ -148,15 +180,116 @@ func (p certificatePiece) asValue() certificatePiece {
 }
 
 type certificateBuilder struct {
-	translator   *translator
-	options      CertificateOptions
-	requirements map[string]bool
+	translator     *translator
+	options        CertificateOptions
+	requirements   map[string]bool
+	listMembership bool
 }
 
 func (b *certificateBuilder) floating(p certificatePiece) certificatePiece {
 	b.requirements["Cel.Source.Compiler.Floating"] = true
 	p.floating = true
 	return p
+}
+
+// A read needs the same capabilities whether it is direct or follows a
+// guarded lookup. Its caller also needs the terminal type for conversions.
+func (b *certificateBuilder) terminal(p certificatePiece, typ valueType) certificatePiece {
+	if typ.dom != nil && typ.dom.float {
+		return b.floating(p)
+	}
+	return p
+}
+
+// The proof-side carriers are lists and maps with an explicit observation of
+// source iteration order. At every join, use the executable result's widths
+// and project the containers recursively without changing their reflection.
+func (b *certificateBuilder) projection(typ valueType) string {
+	if typ.elem == nil {
+		if typ.dom != nil && typ.dom.float {
+			b.requirements["Cel.Source.Compiler.Floating"] = true
+		}
+		return b.translator.normalize(atom("element", kTerm).typed(typ)).text
+	}
+	inner := b.projection(*typ.elem)
+	view, binder := "Cel.Source.Compiler.AsList.toList", "element"
+	if typ.key != nil {
+		view, binder = "Cel.Source.Compiler.AsObservedMap.observe", "_ element"
+		if key := b.projection(*typ.key); key != "element" {
+			return "(" + view + " element).rekey (fun element => " + key + ") (fun element => " + inner +
+				") (by intro a b; simp [UInt32.toUInt64_inj])"
+		}
+	}
+	text := "(" + view + " element)"
+	if inner != "element" {
+		text += ".map (fun " + binder + " => " + inner + ")"
+	}
+	return text
+}
+
+func (b *certificateBuilder) collectionValue(e ast.Expr, p certificatePiece) string {
+	typ := b.translator.exprTypes[e.ID()]
+	// Literal entries already use the common carrier. In particular an empty
+	// literal must infer its element from its siblings before typeclass search.
+	if typ.elem == nil || e.Kind() == ast.ListKind || e.Kind() == ast.MapKind {
+		return p.asValue().text
+	}
+	projection := b.projection(typ)
+	return "((" + p.asValue().text + ").map (fun element => " + projection +
+		") (by intro element; simp [Cel.Source.reflect, Cel.Source.Reflect.reflect, " +
+		"Cel.Source.Compiler.AsList.toList, Cel.Source.Compiler.AsObservedMap.observe, " +
+		"Cel.Source.Compiler.MapObservation.direct, Cel.Source.Compiler.ObservedMap.map, " +
+		"Cel.Source.Compiler.ObservedMap.rekey, List.map_map, Function.comp_def]; all_goals rfl))"
+}
+
+// Empty literals need an explicit type before Lean can choose a Reflect
+// instance. Certificates observe arrays as Lists and scalars at CEL width.
+func (b *certificateBuilder) projectedCarrier(typ valueType) string {
+	if typ.elem == nil {
+		if typ.dom != nil {
+			return b.translator.widen(atom("element", kTerm).typed(typ)).dom.lean
+		}
+		switch typ.scalar {
+		case PathBool, PathString, PathBytes:
+			return typ.carrier()
+		}
+		return ""
+	}
+	inner := b.projectedCarrier(*typ.elem)
+	if inner == "" {
+		return ""
+	}
+	if typ.elem.elem != nil {
+		inner = "(" + inner + ")"
+	}
+	if typ.key != nil {
+		key := b.projectedCarrier(*typ.key)
+		if key == "" {
+			return ""
+		}
+		return "Cel.Source.Compiler.ObservedMap " + key + " " + inner
+	}
+	return "List " + inner
+}
+
+// Carry hints only through membership literals. A sibling's numeric type
+// takes precedence because CEL permits mixed numeric comparisons.
+func (b *certificateBuilder) literalElement(e ast.Expr, expected valueType) valueType {
+	if expected.elem == nil {
+		return valueType{}
+	}
+	return mergeTypes(b.translator.exprTypes[e.ID()].indexed(), expected.indexed())
+}
+
+// Project an indexed or selected element at its CEL width without changing
+// the source value it reflects.
+func (b *certificateBuilder) projectElement(p certificatePiece, typ valueType) certificatePiece {
+	projection := b.translator.widen(atom("element", kTerm).typed(typ))
+	if projection.text != "element" {
+		p.text = "((" + p.text + ").map (fun element => " + projection.text +
+			") (by intro element; simp [Cel.Source.reflect, Cel.Source.Reflect.reflect]; all_goals rfl))"
+	}
+	return b.terminal(p, projection.valueType)
 }
 
 func (b *certificateBuilder) observation() string {
@@ -204,7 +337,66 @@ func (b *certificateBuilder) observedValue(e ast.Expr, fuel int, environment, va
 		proof + " })"}, nil
 }
 
+// Certify a guarded field chain in one step. An absent intermediate field
+// reflects as a default-object sentinel, whereas its Lean getter returns a
+// concrete message. Only the terminal observation has to agree.
+func (b *certificateBuilder) guardedSelection(e ast.Expr, fuel int, environment string) (certificatePiece, error) {
+	var path []ast.Expr
+	for e.Kind() == ast.SelectKind {
+		operand := e.AsSelect().Operand()
+		if b.translator.exprTypes[operand.ID()].key != nil {
+			break // map selection has its own lookup certificate
+		}
+		path = append(path, e)
+		e = operand
+	}
+	receiver, err := b.expression(e, fuel-len(path), environment)
+	if err != nil {
+		return certificatePiece{}, err
+	}
+	slices.Reverse(path)
+	fields := make([]string, len(path))
+	projection := atom("observedValue", kTerm)
+	definitions := append([]string{"Cel.Source.selectFields", "Cel.Source.reflect", "Cel.Source.Reflect.reflect"}, b.options.ObservationSimp...)
+	law := "by intro observedValue; simp only [" + strings.Join(definitions, ", ") + "]; "
+	var steps []string
+	for i, field := range path {
+		name := field.AsSelect().FieldName()
+		fields[i] = leanString(name)
+		typ := b.translator.originType(b.translator.origins[field.ID()])
+		deeper := i+1 < len(path)
+		getter := typ.fieldGetter(projection.text, name, deeper)
+		if deeper {
+			raw := projection.text + "." + leanIdent(name)
+			if typ.scalar != PathMessageField {
+				steps = append(steps, "(show "+getter+" = "+raw+".getD default from rfl)")
+			}
+			hyp := "field" + strconv.Itoa(i)
+			law += "cases " + hyp + " : " + raw + " <;> "
+			if i > 0 {
+				// Reduce this receiver with the preceding presence cases.
+				law += "(try simp only [" + strings.Join(steps, ", ") + ", Option.getD_none, Option.getD_some] at " + hyp + ") <;> (try contradiction) <;> "
+			}
+			steps = append(steps, hyp)
+		}
+		projection = atom(getter, kTerm).typed(typ)
+	}
+	projection = b.translator.widen(projection)
+	definitions = append(definitions, steps...)
+	definitions = append(definitions, "bind", "Except.bind")
+	law += "(try simp only [" + strings.Join(definitions, ", ") + "]) <;> " +
+		"simpa [Cel.Source.select, Cel.Source.Value.field?, " + strings.Join(definitions, ", ") +
+		"] using! Cel.Source.RepresentsValue.some (" + projection.text + ")"
+	selected := certificatePiece{text: "(Cel.Source.ValueCertificate.selectPath " + receiver.asValue().text +
+		" [" + strings.Join(fields, ", ") + "] (fun observedValue => some (" + projection.text + ")) (" + law + "))"}
+	return b.terminal(selected, projection.valueType), nil
+}
+
 func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string) (certificatePiece, error) {
+	return b.expressionAs(e, fuel, environment, valueType{}, false)
+}
+
+func (b *certificateBuilder) expressionAs(e ast.Expr, fuel int, environment string, expected valueType, mapNeedle bool) (certificatePiece, error) {
 	if fuel < 1 {
 		return certificatePiece{}, fmt.Errorf("source certificate depth exhausted")
 	}
@@ -249,9 +441,10 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 			strconv.Itoa(fuel-1), "("+literal+")", value, law), nil
 	case ast.IdentKind:
 		name := e.AsIdent()
-		if name == "now" {
+		if name == "now" && len(b.translator.bound[name]) == 0 {
 			b.requirements["Cel.Source.Compiler.Clock"] = true
-			return call("Cel.Source.Compiler.now", native, "("+environment+")", strconv.Itoa(fuel-1), "("+b.observation()+")"), nil
+			return call("Cel.Source.Compiler.now", native, b.options.EvaluationTimestamp,
+				"("+environment+")", strconv.Itoa(fuel-1), "("+b.observation()+")"), nil
 		}
 		value, err := b.translator.ident(name)
 		if err != nil {
@@ -260,98 +453,87 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 		value = b.translator.widen(value)
 		piece := call("Cel.Source.ValueCertificate.input", native, "("+environment+")",
 			strconv.Itoa(fuel-1), leanString(name), "("+value.text+")", "("+b.observation()+")")
-		if value.dom != nil && value.dom.float {
-			piece = b.floating(piece)
-		}
-		return piece, nil
+		return b.terminal(piece, value.valueType), nil
 	case ast.SelectKind:
 		selection := e.AsSelect()
-		if path, known := b.translator.pathOf(selection.Operand()); known && b.translator.pathAttrs[path] == PathMapSelect {
+		if typ := b.translator.exprTypes[selection.Operand().ID()]; typ.key != nil {
 			receiver, err := child(selection.Operand())
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			return call("Cel.Source.Compiler.mapSelect", receiver.asValue().text, leanString(selection.FieldName())), nil
+			selected := call("Cel.Source.Compiler.mapSelect", receiver.asValue().text, leanString(selection.FieldName()))
+			return b.projectElement(selected, typ.indexed()), nil
 		}
-		value, err := b.translator.selectExpr(e.AsSelect(), false)
+		value, err := b.translator.selectExpr(selection, false)
 		if err != nil {
 			return certificatePiece{}, err
 		}
 		if len(value.guards) > 0 {
-			receiver, err := child(selection.Operand())
-			if err != nil {
-				return certificatePiece{}, err
-			}
-			path, known := b.translator.pathOf(e)
-			projection := piece{text: "observedValue." + leanIdent(selection.FieldName()), prec: precAtom, kind: kTerm}
-			projection = b.translator.widen(b.translator.applyPathAttr(projection, path, known))
-			law := "by intro observedValue; simp only [Cel.Source.reflect, Cel.Source.Reflect.reflect]; "
-			if len(b.options.ObservationSimp) > 0 {
-				law += "(try simp only [" + strings.Join(b.options.ObservationSimp, ", ") + "]); "
-			}
-			law += "simpa [Cel.Source.select, Cel.Source.Value.field?, Cel.Source.reflect, Cel.Source.Reflect.reflect] using Cel.Source.RepresentsValue.some (" + projection.text + ")"
-			return call("Cel.Source.ValueCertificate.select", receiver.asValue().text,
-				leanString(selection.FieldName()), "false", "(fun observedValue => some ("+projection.text+"))", "("+law+")"), nil
+			return b.guardedSelection(e, fuel, environment)
 		}
 		value = b.translator.widen(value)
 		piece, err := b.observedValue(e, fuel, environment, value.text)
-		if value.dom != nil && value.dom.float {
-			piece = b.floating(piece)
-		}
-		return piece, err
+		return b.terminal(piece, value.valueType), err
 	case ast.ListKind:
-		sequence := call("Cel.Source.SequenceCertificate.nil", native, "("+environment+")", strconv.Itoa(fuel-1))
 		items := e.AsList().Elements()
+		elem := b.literalElement(e, expected)
+		// Only a list of empty maps can use the size-only map comparison.
+		// Mixed lists must retain the common ObservedMap carrier.
+		emptyMaps := mapNeedle && !slices.ContainsFunc(items, func(item ast.Expr) bool {
+			item = unwrapDyn(item)
+			return item.Kind() != ast.MapKind || len(item.AsMap().Entries()) != 0
+		})
+		nilName := "Cel.Source.SequenceCertificate.nil"
+		if len(items) == 0 {
+			if carrier := b.projectedCarrier(elem); carrier != "" {
+				nilName += " (α := " + carrier + ")"
+			}
+		}
+		sequence := call(nilName, native, "("+environment+")", strconv.Itoa(fuel-1))
 		for index := len(items) - 1; index >= 0; index-- {
-			item, err := child(items[index])
+			item, err := b.expressionAs(items[index], fuel-1, environment, elem, false)
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			sequence = call("Cel.Source.SequenceCertificate.cons", item.asValue().text, sequence.text)
+			value := b.collectionValue(items[index], item)
+			if emptyMaps {
+				value = call("Cel.Source.Compiler.emptyMap", value, "rfl").text
+			}
+			sequence = call("Cel.Source.SequenceCertificate.cons", value, sequence.text)
 		}
 		return certificatePiece{text: "(" + sequence.text + ").finish"}, nil
 	case ast.MapKind:
-		sequence := call("Cel.Source.Compiler.PairSequenceCertificate.nil", native, "("+environment+")", strconv.Itoa(fuel-1))
 		entries := e.AsMap().Entries()
+		nilName := "Cel.Source.Compiler.PairSequenceCertificate.nil"
+		if len(entries) == 0 && expected.key != nil {
+			key, value := b.projectedCarrier(*expected.key), b.projectedCarrier(expected.indexed())
+			if key != "" && value != "" {
+				nilName += " (α := " + key + ") (β := " + value + ")"
+			}
+		}
+		elem := b.literalElement(e, expected)
+		sequence := call(nilName, native, "("+environment+")", strconv.Itoa(fuel-1))
 		for index := len(entries) - 1; index >= 0; index-- {
 			entry := entries[index].AsMapEntry()
 			key, err := child(entry.Key())
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			value, err := child(entry.Value())
+			value, err := b.expressionAs(entry.Value(), fuel-1, environment, elem, false)
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			sequence = call("Cel.Source.Compiler.PairSequenceCertificate.cons", key.asValue().text, value.asValue().text, sequence.text)
+			sequence = call("Cel.Source.Compiler.PairSequenceCertificate.cons", key.asValue().text, b.collectionValue(entry.Value(), value), sequence.text)
 		}
-		return certificatePiece{text: "(" + sequence.text + ").finish", observedMap: true}, nil
+		return certificatePiece{text: "(" + sequence.text + ").finish"}, nil
 	case ast.CallKind:
 		c := e.AsCall()
 		name, args := c.FunctionName(), c.Args()
 		member := c.IsMemberFunction()
-		if member && name == "unique" {
-			if path, known := b.translator.pathOf(c.Target()); known {
-				if domain := b.translator.pathAttrs[IterElem(path)].domain(); domain != nil && domain.float {
-					b.requirements["Cel.Source.Compiler.Floating"] = true
-				}
-				projection := b.translator.widen(b.translator.applyPathAttr(atom("element", kTerm), IterElem(path), true))
-				if projection.text != "element" {
-					receiver, err := child(c.Target())
-					if err != nil {
-						return certificatePiece{}, err
-					}
-					view := "((Cel.Source.Compiler.asList " + receiver.asValue().text + ").map " +
-						"(fun values => values.map (fun element => " + projection.text + ")) " +
-						"(by intro values; simp [Cel.Source.reflect, Cel.Source.Reflect.reflect, List.map_map]; all_goals rfl))"
-					return call("Cel.Source.Compiler.memberUnary", view, leanString(name), ".unique", "rfl"), nil
-				}
-			}
-		}
 		if name == "has" {
 			if len(args) == 1 && args[0].Kind() == ast.SelectKind {
 				selection := args[0].AsSelect()
-				if path, known := b.translator.pathOf(selection.Operand()); known && b.translator.pathAttrs[path] == PathMapSelect {
+				if typ := b.translator.exprTypes[selection.Operand().ID()]; typ.key != nil {
 					receiver, err := child(selection.Operand())
 					if err != nil {
 						return certificatePiece{}, err
@@ -377,8 +559,9 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 			variable := args[0].AsIdent()
 			emitted := freshName(variable, b.translator.used)
 			b.translator.used[emitted] = true
-			path, known := b.translator.pathOf(c.Target())
-			b.translator.bound[variable] = append(b.translator.bound[variable], binding{lean: emitted, path: IterElem(path), known: known})
+			_, direct := b.translator.pathOf(c.Target())
+			typ := b.translator.exprTypes[c.Target().ID()].iterated()
+			b.translator.bound[variable] = append(b.translator.bound[variable], binding{lean: emitted, direct: direct, typ: typ})
 			defer func() {
 				b.translator.bound[variable] = b.translator.bound[variable][:len(b.translator.bound[variable])-1]
 			}()
@@ -403,12 +586,12 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 				return call("Cel.Source.ValueCertificate.filteredMap",
 					"(Cel.Source.Compiler.asList "+receiver.asValue().text+")", leanString(variable), bodySource, mappedSource,
 					"(fun "+leanIdent(emitted)+" => "+body.asValue().text+")",
-					"(fun "+leanIdent(emitted)+" => "+mapped.asValue().text+")"), nil
+					"(fun "+leanIdent(emitted)+" => "+b.collectionValue(args[2], mapped)+")"), nil
 			}
 			constructor := "Cel.Source.BooleanCertificate." + name
 			if name == "map" {
 				constructor = "Cel.Source.ValueCertificate.listMap"
-				body = body.asValue()
+				body.text = b.collectionValue(args[1], body)
 			} else if name == "filter" {
 				constructor = "Cel.Source.ValueCertificate.listFilter"
 				body = body.asValue()
@@ -450,11 +633,11 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 			}
 		}
 		if name == "dyn" && !member && len(args) == 1 {
-			value, err := child(args[0])
+			value, err := b.expressionAs(args[0], fuel-1, environment, expected, mapNeedle)
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			return certificatePiece{text: "(" + value.asValue().text + ").dyn", floating: value.floating, observedMap: value.observedMap}, nil
+			return certificatePiece{text: "(" + value.asValue().text + ").dyn", floating: value.floating}, nil
 		}
 		if name == "!_" && len(args) == 1 {
 			value, err := child(args[0])
@@ -481,6 +664,11 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 			return p, nil
 		}
 		if name == "_?_:_" && len(args) == 3 {
+			// A null test can be distributed over branches in the predicate.
+			// ValueCertificate.conditional still needs a single reflected type.
+			if isNull(args[1]) != isNull(args[2]) {
+				return certificatePiece{}, fmt.Errorf("unsupported: source certificate for a nullable conditional")
+			}
 			parts := make([]string, 3)
 			var yes, no certificatePiece
 			for index, arg := range args {
@@ -488,7 +676,7 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 				if err != nil {
 					return certificatePiece{}, err
 				}
-				parts[index] = part.asValue().text
+				parts[index] = b.collectionValue(arg, part)
 				if index == 1 {
 					yes = part
 				}
@@ -498,7 +686,6 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 			}
 			result := call("Cel.Source.ValueCertificate.conditional", parts...)
 			result.floating = yes.floating || no.floating
-			result.observedMap = yes.observedMap && no.observedMap
 			return result, nil
 		}
 		if name == "_[_]" && len(args) == 2 {
@@ -511,36 +698,38 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 				return certificatePiece{}, err
 			}
 			indexed := call("Cel.Source.Compiler.index", receiver.asValue().text, position.asValue().text)
-			path, known := b.translator.pathOf(e)
-			projection := b.translator.widen(b.translator.applyPathAttr(atom("element", kTerm), path, known))
-			if projection.text != "element" {
-				indexed.text = "((" + indexed.text + ").map (fun element => " + projection.text +
-					") (by intro element; simp [Cel.Source.reflect, Cel.Source.Reflect.reflect]; all_goals rfl))"
-			}
-			if projection.dom != nil && projection.dom.float {
-				indexed = b.floating(indexed)
-			}
-			return indexed, nil
+			return b.projectElement(indexed, b.translator.exprTypes[args[0].ID()].indexed()), nil
 		}
 		if (name == "@in" || name == "_in_") && len(args) == 2 {
-			item, err := child(args[0])
+			itemType, collectionType := b.translator.exprTypes[args[0].ID()], b.translator.exprTypes[args[1].ID()]
+			item, err := b.expressionAs(args[0], fuel-1, environment, collectionType.iterated(), false)
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			collection, err := child(args[1])
+			var hint valueType
+			if collectionType.key == nil {
+				hint = arrayOf(itemType)
+			}
+			collection, err := b.expressionAs(args[1], fuel-1, environment, hint, itemType.key != nil)
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			if path, known := b.translator.pathOf(args[1]); known && b.translator.pathAttrs[IterElem(path)] == PathEnumInt {
-				collection.text = "((Cel.Source.Compiler.asList " + collection.asValue().text + ").map " +
-					"(fun values => values.map (fun element => element.toInt32.toInt64)) " +
-					"(by intro values; simp [Cel.Source.reflect, Cel.Source.Reflect.reflect, List.map_map]; all_goals rfl))"
+			needle := b.collectionValue(args[0], item)
+			if collectionType.key != nil {
+				// Membership observes only the keys. Compare those at their
+				// original widths without rebuilding the map or its values.
+				values := "(Cel.Source.Compiler.asObservedMap " + collection.asValue().text + ")"
+				return call("Cel.Source.Compiler.observedMapMembership", needle, values, leanString(name), "(by simp)"), nil
 			}
-			compiler := "Cel.Source.Compiler.membership"
-			if collection.observedMap {
-				compiler = "Cel.Source.Compiler.observedMapMembership"
+			if itemType.elem != nil {
+				b.listMembership = true
+				if e := unwrapDyn(args[0]); e.Kind() == ast.ListKind && len(e.AsList().Elements()) == 0 {
+					if carrier := b.projectedCarrier(collectionType.iterated()); carrier != "" {
+						needle = "(α := " + carrier + ") " + needle
+					}
+				}
 			}
-			return call(compiler, item.asValue().text, collection.asValue().text,
+			return call("Cel.Source.Compiler.membership", needle, b.collectionValue(args[1], collection),
 				leanString(name), "(by simp)"), nil
 		}
 		operations := map[string]string{"_+_": "add", "_-_": "sub", "_*_": "mul", "_/_": "div", "_%_": "mod",
@@ -573,7 +762,11 @@ func (b *certificateBuilder) expression(e ast.Expr, fuel int, environment string
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			parts = append(parts, part.asValue().text)
+			value := part.asValue().text
+			if operation == "equal" || operation == "unique" {
+				value = b.collectionValue(arg, part)
+			}
+			parts = append(parts, value)
 			floating = floating || part.floating
 		}
 		if name == "isNan" || name == "isInf" {

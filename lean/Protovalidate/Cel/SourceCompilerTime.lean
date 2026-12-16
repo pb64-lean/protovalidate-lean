@@ -6,15 +6,15 @@ public import Protovalidate.Cel.SourceCompilerLaws
 
 namespace Cel.Source.Compiler
 
-class Clock (native : Primitives.Native) : Prop where
-  observed : native.now = Cel.now.toTotalNanos
+class Clock (native : Primitives.Native) (evaluationTime : Cel.Timestamp) : Prop where
+  observed : native.now = evaluationTime.toTotalNanos
 
-def now (native : Primitives.Native) [Clock native]
+def now (native : Primitives.Native) (evaluationTime : Cel.Timestamp) [Clock native evaluationTime]
     (environment : Environment) (fuel : Nat)
     (observed : environment "now" = some (.timestamp native.now)) :
     ValueCertificate native environment (fuel + 1) (.ident "now") Cel.Timestamp :=
-  ValueCertificate.input native environment fuel "now" Cel.now (by
-    simpa only [Clock.observed (native := native), reflect, Reflect.reflect] using observed)
+  ValueCertificate.input native environment fuel "now" evaluationTime (by
+    simpa only [Clock.observed (native := native) (evaluationTime := evaluationTime), reflect, Reflect.reflect] using observed)
 
 class TimeParsing (native : Primitives.Native) : Prop where
   timestamp : ∀ value, native.timestampParse value =

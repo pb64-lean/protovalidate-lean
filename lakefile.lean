@@ -21,8 +21,9 @@ package «protovalidate-lean» where
 
 require «rules-lean-grpc» from git
   "https://github.com/pb64-lean/grpc-lean.git" @
-    "51823139f3e406dfcfde3b05b8684fd18d3f7762"
+    "8c036ce1b21e05ef8c5beb115e083e2d1e72a790"
 
+@[default_target]
 lean_lib «Protovalidate» where
   srcDir := "lean"
   roots := #[
@@ -31,6 +32,7 @@ lean_lib «Protovalidate» where
     `Protovalidate.Runtime,
   ]
 
+@[default_target]
 lean_lib «ProtovalidateSemantics» where
   srcDir := "lean"
   roots := #[`Protovalidate.Cel.Boolean, `Protovalidate.Cel.BooleanLaws,
@@ -59,6 +61,7 @@ lean_lib «ProtovalidateSemantics» where
    Keeping them in the Lake model lets downstream IDE projects import the
    canonical Principal and its validated refinement without copying either
    message into an application package. -/
+@[default_target]
 lean_lib «Pb64AuthzGenerated» where
   srcDir := "bazel-bin/proto/pb64/authz/v1"
   roots := #[
@@ -66,6 +69,7 @@ lean_lib «Pb64AuthzGenerated» where
     `Pb64Authz.principal,
   ]
 
+@[default_target]
 lean_lib «Pb64AuthzValidGenerated» where
   srcDir := "bazel-bin/proto/pb64/authz/v1"
   roots := #[`Pb64AuthzValid.principal]

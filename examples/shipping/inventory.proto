@@ -62,7 +62,8 @@ message Product {
     // literal is range-checked at int32 and the product widens to the 64-bit
     // width CEL multiplies at (`5e9` is only legal because of that).
     id: "lots.capacity", message: "each lot must stay under the reserved cap",
-    expression: "this.all(n, n * 10000 <= 5000000000)"
+    // The binder deliberately shares its name with the schema theorem input.
+    expression: "this.all(value, value * 10000 <= 5000000000)"
   }];
   float weight_kg = 18 [(buf.validate.field).float.gte = 0.0,
                         (buf.validate.field).cel = {
@@ -76,7 +77,7 @@ message Product {
   repeated Tier tier_history = 17 [(buf.validate.field).cel = {
     // Enum elements compare as ints, through the generated .toInt32 view.
     id: "tiers.known", message: "every recorded tier must be a known tier",
-    expression: "this.all(t, t <= 3)"
+    expression: "this.all(t, t >= 0 && t <= 3)"
   }];
   option (buf.validate.message).cel = {
     // Indexed elements are typed too: an enum reached through indexing gets
@@ -106,6 +107,18 @@ message Payment {
     id: "payment.receipt_email",
     expression: "has(this.email_to) ? this.email_to.isEmail() : true"
   };
+}
+
+message SchemaSingleton {
+  int64 value = 1 [(buf.validate.field).int64 = { gte: 7, lte: 7 }];
+}
+
+message SchemaFlags {
+  option (buf.validate.message).cel_expression = "this.enabled";
+  option (buf.validate.message).cel_expression = "!this.disabled";
+  bool enabled = 1;
+  bool disabled = 2;
+  bool ready = 3 [(buf.validate.field).cel_expression = "this"];
 }
 
 message SchemaChild {
@@ -213,5 +226,25 @@ message SchemaRecursiveValue {
 message SchemaRecursiveObservation {
   SchemaRecursiveValue value = 1 [(buf.validate.field).cel = {
     id: "recursive.children", expression: "this.children.size() <= 2"
+  }];
+}
+
+message SchemaQuantity {
+  uint32 qty = 1;
+}
+
+message SchemaRow {
+  SchemaQuantity inner = 1;
+}
+
+message SchemaTable {
+  option (buf.validate.message).cel = {
+    id: "table.zero",
+    expression: "(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 0u"
+  };
+  string tag = 1;
+  repeated SchemaRow rows = 2;
+  repeated string labels = 3 [(buf.validate.field).cel = {
+    id: "table.label", expression: "(true ? this : ['x'])[0] == 'x'"
   }];
 }

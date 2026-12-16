@@ -1,4 +1,5 @@
 import Protobuf.Encoding
+import Protobuf.Google.descriptor
 import SupportedCasesValid.bool
 
 /-!
@@ -15,6 +16,7 @@ by generated Lean code where the schema has an actual constraint.
 
 open Binary
 open Protobuf Encoding
+open google.protobuf (FileDescriptorSet FieldDescriptorProto)
 
 namespace Conformance
 
@@ -56,35 +58,81 @@ private def fieldPathElement (number : Nat) (name : String) (fieldType : Nat) : 
       record 3 (.VARINT fieldType),
     ] }
 
-private def fieldPath (elements : Array Message) : Message :=
-  { records := elements.map fun element => record 1 (messageValue element) }
+/-- All message and rule types in the supported slice are top-level. Resolve
+each component against the harness descriptors, following fully qualified
+type names for message-valued fields. -/
+private def descriptorField? (fdset : FileDescriptorSet) (typeName name : String) :
+    Option FieldDescriptorProto :=
+  fdset.file.findSome? fun file =>
+    file.message_type.findSome? fun desc => do
+      guard (typeName == s!".{← file.package}.{← desc.name}")
+      desc.field.find? fun field => field.name == some name
 
-private def boolConstViolation (violationMessage : String) : Message :=
-  let valueField := fieldPath #[fieldPathElement 1 "val" 8]
-  let ruleField := fieldPath #[
-    fieldPathElement 13 "bool" 11,
-    fieldPathElement 1 "const" 8,
-  ]
-  let violation : Message := { records := #[
-    record 5 (messageValue valueField),
-    record 6 (messageValue ruleField),
-    record 2 (stringValue "bool.const"),
-    record 3 (stringValue violationMessage),
-  ] }
-  -- TestResult.validation_error -> Violations.violations -> Violation.
-  let violations : Message := { records := #[record 1 (messageValue violation)] }
-  { records := #[record 2 (messageValue violations)] }
-
-private def success : Message :=
-  { records := #[record 1 (.VARINT 1)] }
+private def fieldPath? (fdset : FileDescriptorSet) (root path : String) : Option Message := do
+  let mut typeName := root
+  let mut records := #[]
+  for name in path.splitOn "." do
+    let field ← descriptorField? fdset typeName name
+    let number ← field.number
+    let kind ← field.type
+    guard (number > 0 && kind.toInt32 > 0)
+    let element := fieldPathElement number.toInt.toNat name kind.toInt32.toInt.toNat
+    records := records.push (record 1 (messageValue element))
+    typeName := field.type_name.getD ""
+  return { records }
 
 private def compilationError (error : String) : Message :=
   { records := #[record 3 (stringValue error)] }
 
+private def validationFailure (fdset : FileDescriptorSet) (typeUrl : String)
+    (v : Protovalidate.Violation) : Message := Id.run do
+  let typeName := "." ++ (typeUrl.dropPrefix "type.googleapis.com/").toString
+  let some valueField := fieldPath? fdset typeName v.fieldPath
+    | return compilationError s!"unknown violation field {typeName}.{v.fieldPath}"
+  -- In this slice every standard rule ID is its dotted path in FieldRules.
+  let some ruleField := fieldPath? fdset ".buf.validate.FieldRules" v.ruleId
+    | return compilationError s!"unknown violation rule {v.ruleId}"
+  let violation : Message := { records := #[
+    record 5 (messageValue valueField),
+    record 6 (messageValue ruleField),
+    record 2 (stringValue v.ruleId),
+    record 3 (stringValue v.message),
+  ] }
+  -- TestResult.validation_error -> Violations.violations -> Violation.
+  let violations : Message := { records := #[record 1 (messageValue violation)] }
+  return { records := #[record 2 (messageValue violations)] }
+
+-- The official failure vectors share a single field/rule pair. Exercise
+-- different metadata and ensure unknown paths cannot reuse that pair.
+#guard Id.run do
+  let fdset : FileDescriptorSet := { file := #[{
+    package := some "buf.validate"
+    message_type := #[
+      { name := some "Probe", field := #[
+          { name := some "title", number := some 7, type := some .TYPE_STRING }] },
+      { name := some "FieldRules", field := #[
+          { name := some "required", number := some 25, type := some .TYPE_BOOL }] }
+    ] }] }
+  let encode := validationFailure fdset "type.googleapis.com/buf.validate.Probe"
+  let v : Protovalidate.Violation := { fieldPath := "title", ruleId := "required", message := "missing" }
+  let .ok errors := requiredMessage (encode v) 2 | return false
+  let .ok violation := requiredMessage errors 1 | return false
+  let .ok field := requiredMessage violation 5 | return false
+  let .ok rule := requiredMessage violation 6 | return false
+  return (requiredString violation 2).toOption == some v.ruleId &&
+    (requiredString violation 3).toOption == some v.message &&
+    (bytesOrEmpty field 1).toOption == some (encodeMessage (fieldPathElement 7 "title" 9)) &&
+    (bytesOrEmpty rule 1).toOption == some (encodeMessage (fieldPathElement 25 "required" 8)) &&
+    ((encode { v with fieldPath := "unknown" }).getLastValueOf? 3).isSome &&
+    ((encode { v with ruleId := "unknown" }).getLastValueOf? 3).isSome
+
+private def success : Message :=
+  { records := #[record 1 (.VARINT 1)] }
+
 private def decodeError (typeName error : String) : Message :=
   compilationError s!"{typeName}: generated Lean decoder rejected the case: {error}"
 
-private def runCase (typeUrl : String) (bytes : ByteArray) : Message :=
+private def runCase (fdset : FileDescriptorSet) (typeUrl : String) (bytes : ByteArray) : Message :=
   match typeUrl with
   | "type.googleapis.com/buf.validate.conformance.cases.BoolNone" =>
       match buf.validate.conformance.cases.BoolNone.decode bytes with
@@ -100,24 +148,24 @@ private def runCase (typeUrl : String) (bytes : ByteArray) : Message :=
       | .ok base =>
           match buf.validate.conformance.cases.Valid.BoolConstTrue.validate base with
           | .ok _ => success
-          | .error violation => boolConstViolation violation.message
+          | .error violation => validationFailure fdset typeUrl violation
   | "type.googleapis.com/buf.validate.conformance.cases.BoolConstFalse" =>
       match buf.validate.conformance.cases.BoolConstFalse.decode bytes with
       | .error error => decodeError "BoolConstFalse" (toString error)
       | .ok base =>
           match buf.validate.conformance.cases.Valid.BoolConstFalse.validate base with
           | .ok _ => success
-          | .error violation => boolConstViolation violation.message
+          | .error violation => validationFailure fdset typeUrl violation
   | unsupported =>
       compilationError s!"unsupported static conformance type: {unsupported}"
 
-private def runEntry (entryBytes : ByteArray) : Except String Record := do
+private def runEntry (fdset : FileDescriptorSet) (entryBytes : ByteArray) : Except String Record := do
   let entry ← decodeMessage entryBytes
   let caseName ← requiredString entry 1
   let anyMessage ← requiredMessage entry 2
   let typeUrl ← requiredString anyMessage 1
   let value ← bytesOrEmpty anyMessage 2
-  let result := runCase typeUrl value
+  let result := runCase fdset typeUrl value
   let resultEntry : Message := { records := #[
     record 1 (stringValue caseName),
     record 2 (messageValue result),
@@ -126,11 +174,12 @@ private def runEntry (entryBytes : ByteArray) : Except String Record := do
 
 private def execute (input : ByteArray) : Except String ByteArray := do
   let request ← decodeMessage input
+  let fdset ← (FileDescriptorSet.decode (← bytesOrEmpty request 2)).mapError toString
   let mut results := #[]
   for candidate in request.getValuesOf 3 do
     let .LEN entryBytes := candidate
       | throw "TestConformanceRequest.cases contained a non-message value"
-    results := results.push (← runEntry entryBytes)
+    results := results.push (← runEntry fdset entryBytes)
   pure (encodeMessage { records := results })
 
 def main : IO UInt32 := do

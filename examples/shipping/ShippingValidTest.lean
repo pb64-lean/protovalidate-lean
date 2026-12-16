@@ -57,6 +57,7 @@ def main : IO Unit := do
   let vItem ← expectOk (Valid.Item.validate goodItem) "good item"
   expect (vItem.sku.val == "widget") "item sku roundtrip"
   expectViolation (Valid.Item.validate { goodItem with sku := "ab" }) "sku.format" "short sku"
+  expectViolation (Valid.Item.validate { goodItem with sku := "wiDget" }) "sku.format" "uppercase sku"
   expectViolation (Valid.Item.validate { goodItem with quantity := 0 }) "quantity.positive" "zero quantity"
 
   -- Field rules, multi-rule fields, Option fields, repeated message fields.
@@ -79,6 +80,8 @@ def main : IO Unit := do
   -- Message-level rule: SHIPPED requires tracking (CEL ternary as implication).
   expectViolation (Valid.Order.validate { goodOrder with status := "SHIPPED" })
     "order.tracking" "shipped without tracking"
+  expectViolation (Valid.Order.validate { goodOrder with status := "SHIPPED", tracking := some "" })
+    "order.tracking" "shipped with empty tracking"
   let shipped ← expectOk
     (Valid.Order.validate { goodOrder with status := "SHIPPED", tracking := some "TN123" })
     "shipped with tracking"

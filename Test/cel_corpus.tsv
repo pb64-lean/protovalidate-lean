@@ -1,7 +1,8 @@
 # End-to-end corpus: each row is translated by cel2lean and compiled by Lean,
 # asserting the emitted expression is a well-typed, Decidable Prop over its
 # base type. Columns (tab-separated): name, Lean type of `this`, flags, CEL.
-# Flags: `-` none, `nodec` skips the Decidable assertion.
+# Flags: `-` none, `nodec` skips the Decidable assertion, `field=path:kind`
+# gives the scalar type of a stand-in message field.
 
 # -- strings ------------------------------------------------------------------
 string_max_len	String	-	this.size() <= 100
@@ -12,10 +13,17 @@ empty_or_email	String	-	this == '' || this.isEmail()
 hostname	String	-	this.isHostname()
 uri_or_ref	String	-	this.isUri() || this.isUriRef()
 ip_v4	String	-	this.isIp(4)
+ip_conversion	String	-	this.isIp(int(4u))
+ip_conditional	String	-	this.isIp(true ? 4 : 6)
+ip_computed	String	-	this.isIp(2 + 2)
+ip_prefix_conditional	String	-	this.isIpPrefix(true ? 4 : 6)
 ip_any	String	-	this.isIp()
 ip_prefix_strict	String	-	this.isIpPrefix(true)
 ip_prefix_full	String	-	this.isIpPrefix(4, true)
+ip_prefix_boolean_error	String	-	this.isIpPrefix(2+2, !(1/0 == 0))
+ip_prefix_strict_error	String	-	this.isIpPrefix(!(1/0 == 0))
 host_and_port	String	-	this.isHostAndPort(true)
+host_and_port_error	String	-	this.isHostAndPort(!(1/0 == 0))
 string_lt	String	-	this < 'zzz'
 concat	String	-	this + '!' == 'hi!'
 str_escapes	String	-	this.contains("say \"hi\"\n") || this.contains('é')
@@ -43,11 +51,17 @@ str_size_arith	String	-	this.size() - 1 <= 10
 float_range	Float	-	this >= 0.0 && this <= 1.0
 float_not_nan	Float	-	!this.isNan()
 float_not_inf	Float	-	!this.isInf() && !this.isInf(1)
+float_inf_conditional	Float	-	this.isInf(true ? 1 : -1)
 float_sci	Float	-	this < 1.5e3 || this > 1e-5
 float32_range	Float32	dom=float	this >= -90.0 && this <= 90.0
 
 # -- bool ---------------------------------------------------------------------
 bool_ternary	Bool	-	this == true ? true : this == false
+bool_order_error	Bool	-	(!(1 / 0 == 0)) < true
+bool_order_null_error	Bool	-	dyn((!(1 / 0 == 0)) < true) != null
+bool_order_rhs_error	Bool	-	this <= (!(1 / 0 == 0))
+bool_equality_error	Bool	-	(!(1 / 0 == 0)) == this
+bool_inequality_error	Bool	-	this != (!(1 / 0 == 0))
 
 # -- bytes --------------------------------------------------------------------
 bytes_eq_text	ByteArray	-	this == b'foo'
@@ -63,6 +77,8 @@ rep_exists	Array Int32	-	this.exists(v, v in [1, 2])
 rep_exists_one	Array Int32	-	this.exists_one(i, i == 0)
 rep_unique	Array Int32	-	this.unique()
 rep_filter_size	Array Int32	-	this.filter(i, i > 0).size() == this.size()
+rep_filter_exists	Array Int32	-	this.filter(x, x > 0).exists(y, y + 1 > 0)
+rep_mixed_sign	Array UInt32	-	this == [1]
 rep_map_eq	Array Int32	-	this.map(v, v * 2) == [2, 4]
 rep_map_filter	Array Int32	-	this.map(v, v > 0, v * 2).size() > 0
 rep_map_exists	Array String	-	this.map(s, s.size()).exists(n, n > 10)
@@ -70,6 +86,8 @@ rep_index	Array Int32	-	this[0] > 5
 rep_index_negated	Array Int32	-	!(this[0] > 5)
 rep_index_absorbed	Array Int32	-	this[0] > 5 || this.size() == 0
 rep_index_nested	Array Int32	-	this[this.size() - 1] >= 0
+rep_index_int32	Int32	-	['foo'][this] == 'foo'
+rep_index_int64	Int64	-	['foo'][this] == 'foo'
 rep_str_all	Array String	-	this.all(s, s.startsWith('a') && s.size() < 9)
 rep_shadow	Array String	-	this.all(x, x.size() < this.size())
 rep_concat	Array Int32	-	this + [1] == [2, 1]
@@ -78,33 +96,69 @@ rep_concat	Array Int32	-	this + [1] == [2, 1]
 map_key_in	Std.HashMap String Int32	-	'k' in this
 map_size	Std.HashMap String Int32	-	this.size() <= 16
 map_index	Std.HashMap String String	-	this['env'] == 'prod'
+map_uint32_key	Std.HashMap UInt32 String	-	this[0u] == 'foo'
+map_uint32_key_overflow	Std.HashMap UInt32 String	-	this[4294967296u] == 'foo'
+map_int32_key_underflow	Std.HashMap Int32 String	-	this[-2147483649] == 'foo'
+map_uint32_dyn_zero	Std.HashMap UInt32 String	-	this[dyn(0)] == 'foo'
+map_uint32_dyn_negative	Std.HashMap UInt32 String	-	this[dyn(-1)] == 'foo'
+map_uint32_dyn_high	Std.HashMap UInt32 String	-	this[dyn(4294967296)] == 'foo'
+map_int32_dyn_zero	Std.HashMap Int32 String	-	this[dyn(0u)] == 'foo'
+map_int32_dyn_high	Std.HashMap Int32 String	-	this[dyn(2147483648u)] == 'foo'
+
+# -- nested collections -------------------------------------------------------
+nested_uint32	Array UInt32	-	[this][0][0] == 4294967296u
+nested_int32_high	Array Int32	-	[this][0][0] == 2147483648
+nested_int32_low	Array Int32	-	[this][0][0] == -2147483649
+nested_map	Std.HashMap String UInt32	-	{'outer': this}['outer']['inner'] == 4294967296u
+nested_map_select	Std.HashMap String UInt32	-	{'outer': this}['outer'].inner == 4294967296u
+nested_map_has	Std.HashMap String UInt32	-	has([this][0].inner)
+nested_map_literal	Array Int32	-	{'a': {'b': this}}['a']['b'][0] == 2147483648
+nested_carrier	Array (Std.HashMap UInt32 (Array Int32))	-	this[0][0u][0] + 1 == 2147483648
+nested_exists	Array UInt32	-	[this].exists(row, row.exists(n, n == 4294967296u))
+nested_map_filter	Array Int32	-	[this].map(row, row).filter(row, true)[0][0] == -2147483649
+nested_mixed_equality	Array UInt32	-	[this] == [[1]]
+nested_membership	Array Int32	-	this in [this]
+nested_literal_select	Array UInt32	-	{'xs': this}.xs[0] == 4294967296u
+nested_array_choice	Array UInt32	-	(true ? this : [4294967296u])[0] == 0u
+nested_list_choice	List UInt32	-	(true ? this : [4294967296u])[0] == 0u
+nested_list_array	List (Array Int32)	-	this == [[1u]]
+nested_map_choice	Std.HashMap String UInt32	-	(true ? this : {'k': 0u})['k'] == 0u
+nested_key_choice	Std.HashMap UInt32 String	-	(true ? this : {0u: 'x'})[0u] == 'foo'
 
 # -- presence / options -------------------------------------------------------
 opt_null	Option Int32	-	this != null
+null_double_ne	UInt64	-	(this == 0u ? dyn(null) : dyn(double('bad'))) != null
+null_double_eq	UInt64	-	(this == 0u ? dyn(null) : dyn(double('bad'))) == null
+null_division_ne	UInt64	-	(this == 0u ? dyn(null) : dyn(1 / 0)) != null
+null_division_eq	UInt64	-	(this == 0u ? dyn(null) : dyn(1 / 0)) == null
 msg_presence_or	CelTest.Shipment	-	has(this.a) || has(this.b)
 msg_implication	CelTest.Shipment	-	this.state == 'DELIVERED' ? has(this.tracking) : true
 
 # -- message-level expressions ------------------------------------------------
 msg_field_cmp	CelTest.Range	-	this.end_time > this.start_time
 msg_keyword_field	CelTest.Weird	-	this.end > this.from
-msg_cond_gt	CelTest.Flags	-	(this.a > 0 ? this.b : this.c) > 0
+msg_cond_gt	CelTest.Flags	field=a:int32,field=b:int32,field=c:int32	(this.a > 0 ? this.b : this.c) > 0
 msg_nested	CelTest.Order	-	this.enabled == true ? this.url != '' : true
 prec_mix	CelTest.Flags	-	this.a > 0 || this.b > 0 && this.c > 0
 not_and	CelTest.Flags	-	!(this.a > 0 && this.b > 0)
-iff_bools	CelTest.Order	-	!this.enabled == (this.url == '')
+iff_bools	CelTest.Order	field=enabled:bool	!this.enabled == (this.url == '')
 
 # -- timestamps / durations -----------------------------------------------------
-ts_lt_now	Cel.Timestamp	-	this < now
+ts_lt_epoch	Cel.Timestamp	-	this < timestamp('1970-01-01T00:00:00Z')
 ts_cmp	Cel.Timestamp	-	this < timestamp('2030-01-01T00:00:00Z')
 dur_cmp	Cel.Duration	-	this <= duration('1h')
-ts_within	Cel.Timestamp	-	now - this <= duration('24h') && this <= now
+ts_within	Cel.Timestamp	-	timestamp('2030-01-01T00:00:00Z') - this <= duration('24h') && this <= timestamp('2030-01-01T00:00:00Z')
 ts_window	Cel.Timestamp	-	this >= timestamp('2020-01-01T00:00:00Z') && this < timestamp('2030-01-01T00:00:00Z')
 
 # -- descriptor-aware numeric domains -----------------------------------------
 # `dom=<proto kind>` supplies the field typing the protoc plugin derives from
 # the descriptors. Integer arithmetic then renders at CEL's 64-bit width, so the
 # Cel.*Ok guard is the exact CEL condition instead of a conservative 32-bit one
-# (out-of-domain literals are rejected outright and cannot appear here).
+# (direct comparisons to out-of-domain scalar literals are rejected).
+dom_int32_computed_in	Int32	dom=int32	this in [1 - 2]
+dom_uint32_array_wide	Array UInt32	dom=uint32	this == [4294967296u]
+dom_int32_array_high	Array Int32	dom=int32	this == [2147483648]
+dom_int32_array_low	Array Int32	dom=int32	this == [-2147483649]
 dom_int32_mul	Int32	dom=int32	this * 100 <= 1000000
 dom_int32_wide_intermediate	Int32	dom=int32	this + 3000000000 > 0
 dom_int32_divmod	Int32	dom=int32	this / 2 <= 50 && this % 100 == 0

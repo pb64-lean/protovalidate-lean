@@ -35,7 +35,7 @@ type servicePlan struct {
 // messagesRequiringValidation computes every validated structural edge the
 // request would acquire if all reachable protos had corresponding
 // protovalidate targets. This is deliberately independent of cfg.DepModules:
-// protected methods must fail closed when any required valid_deps edge is
+// every method must fail closed when any required valid_deps edge is
 // missing, rather than silently embedding a Base child or changing the root
 // handler input back to Base.
 func messagesRequiringValidation(root *protogen.Message) (map[protoreflect.FullName]*msgInfo, error) {
@@ -105,7 +105,7 @@ func planAuthorizedServices(f *protogen.File, cfg Config, msgs map[protoreflect.
 			authByMethod[method] = auth
 			hasProtected = true
 		}
-		if !hasProtected {
+		if !cfg.GenerateGRPC {
 			continue
 		}
 		sp := &servicePlan{service: service}
@@ -113,34 +113,29 @@ func planAuthorizedServices(f *protogen.File, cfg Config, msgs map[protoreflect.
 			inputBase := baseQualified(method.Input.Desc.FullName())
 			inputType := inputBase
 			inputValid := ""
-			if authByMethod[method] != nil {
-				required, err := messagesRequiringValidation(method.Input)
-				if err != nil {
-					return nil, fmt.Errorf("method %s input validation: %w", method.Desc.FullName(), err)
-				}
-				missingSet := map[string]bool{}
-				for _, info := range required {
-					path := info.msg.Desc.ParentFile().Path()
-					if !covered[path] {
-						missingSet[path] = true
-					}
-				}
-				if len(missingSet) > 0 {
-					missing := make([]string, 0, len(missingSet))
-					for path := range missingSet {
-						missing = append(missing, path)
-					}
-					sort.Strings(missing)
-					return nil, fmt.Errorf("method %s: protected input %s requires validated Lean types from uncovered proto path(s) %s; add their lean_protovalidate_library targets to valid_deps (and ensure those targets cover their own constrained imports)", method.Desc.FullName(), method.Input.Desc.FullName(), strings.Join(missing, ", "))
-				}
-				if required[method.Input.Desc.FullName()] != nil {
-					if mi := msgs[method.Input.Desc.FullName()]; mi == nil || !mi.needsValid {
-						return nil, fmt.Errorf("method %s: protected input %s requires validation but its covered valid target did not provide a validated Lean type", method.Desc.FullName(), method.Input.Desc.FullName())
-					}
+			required, err := messagesRequiringValidation(method.Input)
+			if err != nil {
+				return nil, fmt.Errorf("method %s input validation: %w", method.Desc.FullName(), err)
+			}
+			missingSet := map[string]bool{}
+			for _, info := range required {
+				path := info.msg.Desc.ParentFile().Path()
+				if !covered[path] {
+					missingSet[path] = true
 				}
 			}
-			if mi := msgs[method.Input.Desc.FullName()]; mi != nil && mi.needsValid &&
-				covered[method.Input.Desc.ParentFile().Path()] {
+			if len(missingSet) > 0 {
+				missing := make([]string, 0, len(missingSet))
+				for path := range missingSet {
+					missing = append(missing, path)
+				}
+				sort.Strings(missing)
+				return nil, fmt.Errorf("method %s: input %s requires validated Lean types from uncovered proto path(s) %s; add their lean_protovalidate_library targets to valid_deps (and ensure those targets cover their own constrained imports)", method.Desc.FullName(), method.Input.Desc.FullName(), strings.Join(missing, ", "))
+			}
+			if required[method.Input.Desc.FullName()] != nil {
+				if mi := msgs[method.Input.Desc.FullName()]; mi == nil || !mi.needsValid {
+					return nil, fmt.Errorf("method %s: input %s requires validation but its covered valid target did not provide a validated Lean type", method.Desc.FullName(), method.Input.Desc.FullName())
+				}
 				inputValid = validQualified(method.Input)
 				inputType = inputValid
 			}
@@ -154,7 +149,9 @@ func planAuthorizedServices(f *protogen.File, cfg Config, msgs map[protoreflect.
 				serviceName: baseQualified(service.Desc.FullName()),
 			})
 		}
-		plans = append(plans, sp)
+		if hasProtected {
+			plans = append(plans, sp)
+		}
 	}
 	return plans, nil
 }
@@ -287,14 +284,13 @@ func (fg *fileGen) emitMethodPolicy(w *strings.Builder, serviceName string, mp *
 		if err != nil {
 			return fmt.Errorf("CEL constraint %q: %w", rule.id, err)
 		}
-		res, err := fg.translate(rule.expression, celtolean.Options{
+		res, err := fg.translate(rule.expression, attrs.options(celtolean.Options{
 			ThisFields: map[string]celtolean.ThisField{
 				"principal": {Text: principalText, Has: "true"},
 				"request":   {Text: requestText, Has: "true"},
 			},
 			PathFields: pathFields,
-			PathAttrs:  attrs,
-		})
+		}))
 		if err != nil {
 			return fmt.Errorf("CEL constraint %q: %w", rule.id, err)
 		}

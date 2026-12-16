@@ -1219,7 +1219,7 @@
     },
     "@@rules_lean+//lean:extensions.bzl%lean": {
       "general": {
-        "bzlTransitiveDigest": "wBGvgrtpyQNQj/b0vK6QfL6t2D8rHEpWAlVk7wgQ9h0=",
+        "bzlTransitiveDigest": "Nc4sTS2xxDYjEi2y/DLAyUTNfGMIu0VPT1wupiClfWk=",
         "usagesDigest": "Xfsoorq8OZBi0e1beUNlNeo2ugKqpIOVczaG8Ethb6A=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},

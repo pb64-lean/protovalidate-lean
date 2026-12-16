@@ -90,3 +90,56 @@ service ExampleService {
   // lazily as the handler consumes it.
   rpc PublicUpload(stream LookupRequest) returns (Reply);
 }
+
+// A separate service exercises policies over unrefined inputs. Both the item
+// and the outer request have an id, so capturing the outer request typechecks.
+message Selection {
+  uint64 id = 1;
+  repeated Candidate items = 2;
+}
+
+message Candidate {
+  uint64 id = 1;
+}
+
+message ChildRequest {
+  uint64 user_id = 1;
+  Candidate child = 2;
+}
+
+service SelectionService {
+  rpc Select(Selection) returns (Reply) {
+    option (pb64.authz.v1.method) = {
+      require_authenticated: true
+      cel: {
+        id: "select.match"
+        expression: "this.request.items.exists_one(request, request.id == this.request.id)"
+      }
+      cel: {
+        // A division error during construction must survive the size check.
+        id: "select.defined"
+        expression: "[!(1u / this.request.id == 1u)].size() == 1"
+      }
+    };
+  }
+
+  rpc RequireChild(ChildRequest) returns (Reply) {
+    option (pb64.authz.v1.method) = {
+      require_authenticated: true
+      cel: {
+        id: "child.present"
+        expression: "(this.request.user_id == 0u ? dyn(null) : this.request.child) != null"
+      }
+    };
+  }
+
+  rpc RequireNoChild(ChildRequest) returns (Reply) {
+    option (pb64.authz.v1.method) = {
+      require_authenticated: true
+      cel: {
+        id: "child.absent"
+        expression: "(this.request.user_id == 0u ? dyn(null) : this.request.child) == null"
+      }
+    };
+  }
+}

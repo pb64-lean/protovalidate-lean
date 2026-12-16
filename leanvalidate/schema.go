@@ -226,6 +226,9 @@ func rawLength(message protoreflect.Message, exact, minimum, maximum string) str
 // calling lowerStandard, renderRule, numeric orientation helpers, or CEL.
 func schemaStandard(field *protogen.Field, rules *validatepb.FieldRules) (string, error) {
 	message := rules.ProtoReflect()
+	if err := checkRuleFields(message); err != nil {
+		return "", err
+	}
 	for _, name := range []string{"float", "double", "int32", "int64", "uint32", "uint64", "sint32", "sint64", "fixed32", "fixed64", "sfixed32", "sfixed64", "bool", "string", "bytes", "enum", "repeated", "map", "timestamp", "duration", "any", "field_mask"} {
 		entry := message.Descriptor().Fields().ByName(protoreflect.Name(name))
 		if entry == nil || !message.Has(entry) {
@@ -320,7 +323,7 @@ func schemaIgnore(ignore validatepb.Ignore) string {
 
 func (fg *fileGen) schemaContentsRules(field *protogen.Field, rules *validatepb.FieldRules, item bool) (string, error) {
 	if rules.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
-		return ".pass", nil
+		return ".pass", checkRuleFields(rules.ProtoReflect())
 	}
 	standard, err := schemaStandard(field, rules)
 	if err != nil {
@@ -368,6 +371,9 @@ func (fg *fileGen) emitSchemaRules(w *strings.Builder, message *protogen.Message
 	qualified := validQualified(message)
 	opts, _ := message.Desc.Options().(*descriptorpb.MessageOptions)
 	annotation, _ := proto.GetExtension(opts, validatepb.E_Message).(*validatepb.MessageRules)
+	if err := checkRuleFields(annotation.ProtoReflect()); err != nil {
+		return err
+	}
 	var members []string
 	var parts []string
 	for _, rule := range annotation.GetOneof() {
@@ -386,7 +392,11 @@ func (fg *fileGen) emitSchemaRules(w *strings.Builder, message *protogen.Message
 		for _, field := range oneof.Fields {
 			names = append(names, schemaString(string(field.Desc.Name())))
 		}
-		parts = append(parts, fmt.Sprintf(".oneof [%s] %t", strings.Join(names, ", "), oneofRequired(oneof)))
+		rules := oneofRules(oneof)
+		if err := checkRuleFields(rules.ProtoReflect()); err != nil {
+			return fmt.Errorf("oneof %s: %w", oneof.Desc.Name(), err)
+		}
+		parts = append(parts, fmt.Sprintf(".oneof [%s] %t", strings.Join(names, ", "), rules.GetRequired()))
 	}
 	for _, field := range message.Fields {
 		opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
@@ -540,9 +550,10 @@ func schemaFloatingEvidence(w *strings.Builder, rules *validatepb.FieldRules, in
 		}
 	}
 	if lower != nil && upper != nil {
+		ordered := *lower <= *upper
 		fmt.Fprintf(w, "%sset_option maxRecDepth 8192 in\n%sset_option exponentiation.threshold 2048 in\n", indent, indent)
-		fmt.Fprintf(w, "%shave boundOrder : (%s.Primitives.ofCel native).doubleOrder.less 0x%016x 0x%016x = %t := by\n", indent, schemaNS, math.Float64bits(*lower), math.Float64bits(*upper), *lower < *upper)
-		fmt.Fprintf(w, "%s  change (match (%s.Primitives.doubleNumber 0x%016x).compare (%s.Primitives.doubleNumber 0x%016x) with | .ok .lt => true | _ => false) = %t\n", indent, sourceNS, math.Float64bits(*lower), sourceNS, math.Float64bits(*upper), *lower < *upper)
+		fmt.Fprintf(w, "%shave boundOrder : (%s.Primitives.ofCel native).doubleOrder.lessEqual 0x%016x 0x%016x = %t := by\n", indent, schemaNS, math.Float64bits(*lower), math.Float64bits(*upper), ordered)
+		fmt.Fprintf(w, "%s  change (match (%s.Primitives.doubleNumber 0x%016x).compare (%s.Primitives.doubleNumber 0x%016x) with | .ok .lt | .ok .eq => true | _ => false) = %t\n", indent, sourceNS, math.Float64bits(*lower), sourceNS, math.Float64bits(*upper), ordered)
 		fmt.Fprintf(w, "%s  decide +kernel\n", indent)
 	}
 }
@@ -648,7 +659,7 @@ func (fg *fileGen) schemaScalarProofMessage(message *protogen.Message) bool {
 
 func schemaScalarUnfold() []string {
 	var unfold []string
-	for _, name := range []string{"MessageRules.Accepts", "Rules.Accepts", "Field.inMessageOneof", "Field.Accepts", "IsZero", "Annotation.Accepts", "Standard.accepts_signed", "Standard.accepts_unsigned", "Standard.accepts_boolean", "Standard.accepts_string", "Standard.accepts_enumeration", "Standard.accepts_bytes", "Standard.accepts_repeated", "Standard.accepts_map", "Standard.accepts_double", "EnumRules.Accepts", "StringRules.Accepts", "BytesRules.Accepts", "LengthRules.Accepts", "NumericRules.Accepts", "NumericRules.rangeHolds", "NumericRules.lowerHolds", "NumericRules.upperHolds", "NumericOrder.int", "NumericOrder.nat"} {
+	for _, name := range []string{"MessageRules.Accepts", "Rules.Accepts", "Field.inMessageOneof", "Field.Accepts", "IsZero", "Annotation.Accepts", "Standard.accepts_signed", "Standard.accepts_unsigned", "Standard.accepts_boolean", "Standard.accepts_string", "Standard.accepts_enumeration", "Standard.accepts_bytes", "Standard.accepts_repeated", "Standard.accepts_map", "Standard.accepts_double", "EnumRules.Accepts", "StringRules.Accepts", "BytesRules.Accepts", "LengthRules.Accepts", "NumericRules.Accepts", "NumericRules.rangeHolds", "NumericRules.ordered", "NumericRules.lowerHolds", "NumericRules.upperHolds", "NumericOrder.int", "NumericOrder.nat"} {
 		unfold = append(unfold, schemaNS+"."+name)
 	}
 	for _, name := range []string{"Value.field?", "reflect", "Reflect.reflect"} {
@@ -1027,15 +1038,12 @@ func schemaCELContentsCertificates(field *protogen.Field, rules *validatepb.Fiel
 	}
 	var certificates []schemaCELCertificate
 	for index, rule := range withBareExpressions(rules.GetCel(), rules.GetCelExpression()) {
-		attrs, err := pathAttrsForField(field.Desc, rule.GetExpression())
-		if item {
-			attrs, err = pathAttrsForElement(field.Desc), nil
-		}
+		attrs, err := valuePathTypes(field.Desc, rule.GetExpression(), item)
 		if err != nil {
 			return nil, err
 		}
 		options, oneofs, oneofTypes := schemaObservationCases(fieldMessage(field), rule.GetExpression())
-		checked, err := celtolean.Certify(rule.GetExpression(), celtolean.Options{Var: "value", PathAttrs: attrs}, celtolean.CertificateOptions{
+		checked, err := celtolean.Certify(rule.GetExpression(), attrs.options(celtolean.Options{Var: "value", FixedVar: true}), celtolean.CertificateOptions{
 			Native: "native", Environment: schemaCELEnvironment(), ObservationSimp: schemaObservationNames(fieldMessage(field)), ObservationCases: options, ObservationOneofs: oneofs, ObservationOneofTypes: oneofTypes,
 		})
 		if err != nil {
@@ -1110,7 +1118,7 @@ func schemaMessageOptions(message *protogen.Message, expression, root string) (c
 	if err != nil {
 		return celtolean.Options{}, err
 	}
-	return celtolean.Options{Var: root, ThisFields: views, PathAttrs: attrs, PathFields: paths}, nil
+	return attrs.options(celtolean.Options{Var: root, FixedVar: true, ThisFields: views, PathFields: paths}), nil
 }
 
 func schemaMessageCELCertificates(message *protogen.Message) ([]schemaCELCertificate, error) {
@@ -1118,30 +1126,12 @@ func schemaMessageCELCertificates(message *protogen.Message) ([]schemaCELCertifi
 	rules, _ := proto.GetExtension(opts, validatepb.E_Message).(*validatepb.MessageRules)
 	var certificates []schemaCELCertificate
 	for index, rule := range withBareExpressions(rules.GetCel(), rules.GetCelExpression()) {
-		attrs, err := pathAttrsForMessage(message.Desc, rule.GetExpression())
+		translation, err := schemaMessageOptions(message, rule.GetExpression(), "value")
 		if err != nil {
 			return nil, err
-		}
-		views := map[string]celtolean.ThisField{}
-		for _, field := range message.Fields {
-			name := string(field.Desc.Name())
-			view, found, err := descriptorCELPathView(message.Desc, "value", name)
-			if err != nil {
-				return nil, err
-			}
-			if found {
-				views[name] = view
-			} else {
-				access := "value." + celtolean.LeanIdent(name)
-				views[name] = celtolean.ThisField{Text: access, Has: descriptorHasText(field.Desc, access)}
-			}
 		}
 		options, oneofs, oneofTypes := schemaObservationCases(message, rule.GetExpression())
-		paths, err := descriptorCELPathFields(message.Desc, rule.GetExpression(), "value", views)
-		if err != nil {
-			return nil, err
-		}
-		checked, err := celtolean.Certify(rule.GetExpression(), celtolean.Options{Var: "value", ThisFields: views, PathAttrs: attrs, PathFields: paths}, celtolean.CertificateOptions{
+		checked, err := celtolean.Certify(rule.GetExpression(), translation, celtolean.CertificateOptions{
 			Native: "native", Environment: schemaCELEnvironment(), ObservationSimp: schemaObservationNames(message), ObservationCases: options, ObservationOneofs: oneofs, ObservationOneofTypes: oneofTypes,
 		})
 		if err != nil {
@@ -1700,7 +1690,8 @@ func (fg *fileGen) emitScalarSchemaPreservation(w *strings.Builder, message *pro
 		for index := range oneofs {
 			fmt.Fprintf(w, "  simp only [case%d] at messageCel%s\n", index, checked.name)
 		}
-		fmt.Fprintf(w, "  simp [Option.any, Option.map, - true_iff, - iff_true] at messageCel%s\n", checked.name)
+		// A bare Boolean projection may already be in normal form.
+		fmt.Fprintf(w, "  simp -failIfUnchanged [Option.any, Option.map, - true_iff, - iff_true] at messageCel%s\n", checked.name)
 		fmt.Fprintf(w, "  try simp only [%s.Annotation.Accepts, ← messageCel%s]\n", schemaNS, checked.name)
 		fmt.Fprintf(w, "  clear messageCel%s\n", checked.name)
 	}

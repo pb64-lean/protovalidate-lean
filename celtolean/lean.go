@@ -53,13 +53,18 @@ const (
 // as `if hyp : cond then … else False` at the translation points where CEL's
 // error semantics demand it (see translator.closeGuards).
 type guard struct {
-	hyp  string
-	cond string
+	prefix string // optional let binding shared by the condition and body
+	hyp    string
+	cond   string
 	// dependent guards bind a hypothesis the guarded text needs to elaborate
 	// (getElem proofs); they cannot be relocated. Non-dependent guards
 	// (arithmetic side-conditions) may be hoisted out of binder bodies as
 	// quantified definedness conditions.
 	dependent bool
+}
+
+func (g guard) wrap(body, failure string) string {
+	return g.prefix + "if " + g.hyp + " : " + g.cond + " then " + body + " else " + failure
 }
 
 // constKind is the CEL literal domain of a constant numeric expression.
@@ -72,9 +77,8 @@ const (
 )
 
 // constNum marks a piece as a compile-time numeric constant (literals and
-// arithmetic over them). Constant arithmetic is range-checked in Go — the
-// emitted text stays a polymorphic literal expression — because an
-// ArithOk-guarded form over literals alone would have no type anchor.
+// arithmetic over them). Constant arithmetic is range-checked in Go and
+// elaborated in Lean at CEL width.
 type constNum struct {
 	kind constKind
 	i    int64
@@ -96,15 +100,16 @@ type piece struct {
 	// falsehood describes successful false evaluation when negating text
 	// would also accept an evaluation error. It shares the pending guards.
 	falsehood *piece
+	// Only a direct null test can consume a conditional whose arms need
+	// separate nullability checks. All three expressions are translated.
+	nullable *nullableConditional
 	// num is set for constant numeric expressions (Go-side range checking).
 	num *constNum
 	// nums holds the constant elements of a list/map literal, so `this in
 	// [1, 2, 3]` can range-check them against the receiver's domain.
 	nums []*constNum
-	// dom is the proto-derived numeric domain of the fragment, when known
-	// (Options.PathAttrs); it drives literal range checking and the widening
-	// of 32-bit arithmetic to CEL's width. See domain.go.
-	dom *numDom
+	// The Lean storage type of the expression, including nested collections.
+	valueType
 	// sizeTerm marks a natural-valued container size before CEL arithmetic
 	// lifts it into the signed 64-bit value domain.
 	sizeTerm bool

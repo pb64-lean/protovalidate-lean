@@ -1,24 +1,238 @@
 package celtolean
 
-// Numeric domains: descriptor-derived typing knowledge for `this`-rooted
-// paths.
-//
-// The translation is otherwise type-free, which is sound for everything the
-// Lean elaborator can check — except numeric *literals*, which Lean happily
-// wraps into the field's fixed-width type (`(3000000000 : Int32)` elaborates
-// to -1294967296), and 32-bit arithmetic, which CEL performs in 64 bits while
-// Lean's Int32/UInt32 operators wrap.
-//
-// When the plugin knows a path's proto kind it routes the domain in through
-// Options.PathAttrs, and this file supplies the two things that knowledge buys:
-//
-//   - rangeCheck: a literal outside the domain it will elaborate against is a
-//     generation-time error rather than a silently wrapped constant;
-//   - widen: proto int32/uint32 values entering arithmetic are lifted to their
-//     CEL width (`x.toInt64`), so the Cel.addOk/subOk/mulOk guard is the exact
-//     64-bit CEL condition rather than the conservative 32-bit one.
+// Descriptor paths give the Lean storage widths of protobuf scalars. CEL
+// evaluates signed and unsigned integers at 64 bits and floats at double
+// precision. A bare Lean numeral inferred at the storage type can wrap
+// silently, so direct reads are range-checked and computed values widened.
 
-import "fmt"
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// valueType is shared by descriptor discovery, translation and certification.
+// A sequence has an element, a map also has a key. Discovery tracks every
+// possible descriptor path in this tree, then translation supplies the
+// checked storage types and projects them to CEL widths at computed joins.
+type valueType struct {
+	key, elem *valueType
+	paths     []string
+	direct    bool // only an unmodified path permits a static PathFields override
+
+	dom     *numDom
+	scalar  PathAttr // known non-numeric scalar
+	message string   // full protobuf type name, if known
+	enum    bool
+	list    bool // a Lean List before normalization to Array
+	open    bool // only the absent key or element of an empty literal
+}
+
+func arrayOf(elem valueType) valueType    { return valueType{elem: &elem} }
+func mapOf(key, elem valueType) valueType { return valueType{key: &key, elem: &elem} }
+
+func (v valueType) isMessage() bool {
+	return v.scalar == PathMessage || v.scalar == PathMessageField ||
+		v.scalar == PathTimestamp || v.scalar == PathDuration
+}
+
+func timeResult(op string, l, r PathAttr) PathAttr {
+	switch op {
+	case "+":
+		if l == PathDuration && r == PathDuration {
+			return PathDuration
+		}
+		if l == PathTimestamp && r == PathDuration || l == PathDuration && r == PathTimestamp {
+			return PathTimestamp
+		}
+	case "-":
+		if l == PathTimestamp && r == PathDuration {
+			return PathTimestamp
+		}
+		if l == PathTimestamp && r == PathTimestamp || l == PathDuration && r == PathDuration {
+			return PathDuration
+		}
+	}
+	return 0
+}
+
+func (v valueType) indexed() valueType {
+	if v.elem != nil {
+		return *v.elem
+	}
+	return valueType{}
+}
+
+func (v valueType) iterated() valueType {
+	if v.key != nil {
+		return *v.key
+	}
+	return v.indexed()
+}
+
+// A join is computed even if only one alternative has a descriptor. Merge
+// keys and elements independently: an empty literal can leave holes at any
+// depth, while its key or another field already has a known origin.
+func mergeTypes(a, b valueType) valueType {
+	merge := func(l, r *valueType) *valueType {
+		if l == nil {
+			return r
+		}
+		if r == nil {
+			return l
+		}
+		child := mergeTypes(*l, *r)
+		return &child
+	}
+	out := valueType{
+		key: merge(a.key, b.key), elem: merge(a.elem, b.elem),
+		dom: cmp.Or(a.dom, b.dom), scalar: cmp.Or(a.scalar, b.scalar),
+		message: cmp.Or(a.message, b.message),
+		enum:    a.enum || b.enum, list: a.list || b.list,
+		open:  a.open && b.open,
+		paths: slices.Clone(a.paths),
+	}
+	for _, path := range b.paths {
+		if !slices.Contains(out.paths, path) {
+			out.paths = append(out.paths, path)
+		}
+	}
+	return out
+}
+
+// An empty literal can take its element type from a sibling. A real
+// expression with missing descriptor information must never do so.
+func (v valueType) resolved() bool {
+	return v.carrier() != "" &&
+		(v.key == nil || v.key.open || v.key.resolved()) &&
+		(v.elem == nil || v.elem.open || v.elem.resolved())
+}
+
+// Build the recursive types once from the sparse descriptor paths. [] and
+// [*] name the same element for arrays, but distinct key/value types for maps.
+func descriptorTypes(attrs map[string]PathAttr, messages map[string]string, selected map[string]bool) map[string]*valueType {
+	if len(attrs) == 0 {
+		return nil
+	}
+	// Intern fields by their parent node so rows[].count and rows[*].count
+	// agree even if only one spelling was supplied.
+	type field struct {
+		parent *valueType
+		name   string
+	}
+	fields := make(map[field]*valueType)
+	nodes := map[string]*valueType{"": {}}
+	var node func(string) *valueType
+	node = func(path string) *valueType {
+		if existing := nodes[path]; existing != nil {
+			return existing
+		}
+		parent, iter := strings.CutSuffix(path, "[]")
+		if !iter {
+			parent, _ = strings.CutSuffix(path, "[*]")
+		}
+		var v *valueType
+		if parent != path {
+			container := node(parent)
+			// Discovery follows both arms of a conditional. An index into the
+			// result cannot turn a known leaf of either arm into a collection.
+			if container == nil || container.dom != nil || container.scalar != 0 {
+				return nil
+			}
+			if iter && container.key != nil {
+				v = container.key
+			} else {
+				if container.elem == nil {
+					container.elem = &valueType{}
+				}
+				v = container.elem
+			}
+		} else {
+			i := strings.LastIndexByte(path, '.')
+			owner := node(path[:max(i, 0)])
+			if owner == nil {
+				return nil
+			}
+			if owner.key != nil {
+				v = owner.elem // map selection sugar
+			} else {
+				f := field{owner, path[i+1:]}
+				if fields[f] == nil {
+					fields[f] = &valueType{}
+				}
+				v = fields[f]
+			}
+		}
+		nodes[path] = v
+		return v
+	}
+	// Parents precede children by structural depth, since [] and [*] have
+	// different byte lengths. In particular a map must exist before its key.
+	depth := func(path string) int {
+		n := strings.Count(path, "[") + strings.Count(path, ".")
+		if path != "" && path[0] != '[' {
+			n++
+		}
+		return n
+	}
+	paths := slices.SortedFunc(maps.Keys(attrs), func(a, b string) int { return cmp.Compare(depth(a), depth(b)) })
+	for _, path := range paths {
+		v, attr := node(path), attrs[path]
+		if v == nil {
+			continue
+		}
+		if attr == PathMapSelect && v.key == nil {
+			v.key, v.elem = &valueType{}, &valueType{}
+		}
+		v.dom, v.enum = attr.domain(), attr == PathEnumInt
+		switch attr {
+		case PathMessage, PathMessageField:
+			v.scalar, v.message = attr, messages[path]
+			switch v.message {
+			case "google.protobuf.Duration":
+				v.scalar = PathDuration
+			case "google.protobuf.Timestamp":
+				v.scalar = PathTimestamp
+			}
+		case PathBool, PathString, PathBytes, PathOption, PathDuration, PathTimestamp:
+			v.scalar = attr
+		case PathList, PathArray:
+			v.list = attr == PathList
+			if v.elem == nil {
+				v.elem = &valueType{}
+			}
+		}
+	}
+	for path := range selected {
+		node(path)
+	}
+	return nodes
+}
+
+func (p piece) typed(v valueType) piece {
+	p.valueType = v
+	if v.enum {
+		p.text, p.prec = p.at(precApp+1)+".toInt32", precAtom
+		p.enum = false
+	}
+	if v.scalar == PathBool {
+		p.kind = kBool
+	}
+	return p
+}
+
+// Keep direct protobuf reads at their declared width for descriptor range
+// checks. A computed collection exposes its scalars at CEL width, regardless
+// of how many containers the value passed through.
+func (t *translator) element(p piece, v valueType, direct bool) piece {
+	p = p.typed(v)
+	if direct {
+		return p
+	}
+	return t.widen(p)
+}
 
 // numDom is the numeric domain of a proto-typed value: the Lean type its
 // occurrences elaborate at, plus the CEL-visible width.
@@ -170,8 +384,144 @@ func (t *translator) widen(p piece) piece {
 		kind:       p.kind,
 		guards:     p.guards,
 		noArithErr: p.noArithErr,
-		dom:        to,
+		valueType:  valueType{dom: to},
 	}
+}
+
+// normalize projects stored values into their CEL carriers. A comparison
+// additionally supplies the other operand so unlike numeric families can
+// meet losslessly at any depth, without changing ordinary arithmetic.
+func (t *translator) normalize(p piece) piece {
+	return t.project(p, valueType{})
+}
+
+func (t *translator) project(p piece, other valueType) piece {
+	if p.elem == nil {
+		p = t.widen(p)
+		if mixedDomains(p.dom, other.dom) {
+			p.text, p.prec = "Cel.Numeric.of"+p.dom.lean+" "+p.at(precApp+1), precApp
+		}
+		return p
+	}
+	if p.list {
+		p.text, p.prec, p.list = p.at(precApp+1)+".toArray", precAtom, false
+	}
+	binder := "v"
+	if p.key != nil {
+		binder = "_ v"
+		key := t.widen(atom("p.1", kTerm).typed(*p.key))
+		// Int is a lossless, hashable common carrier for comparing
+		// signed map keys against unsigned keys.
+		if other.key != nil && mixedDomains(key.dom, other.key.dom) {
+			if key.dom.unsigned {
+				key.text = "Int.ofNat " + key.text + ".toNat"
+			} else {
+				key.text += ".toInt"
+			}
+		}
+		if key.text != "p.1" {
+			elem := t.project(atom("p.2", kTerm).typed(*p.elem), other.indexed())
+			p.text = "Std.HashMap.ofList (" + p.at(precApp+1) + ".toList.map (fun p => (" + key.text + ", " + elem.text + ")))"
+			p.prec, p.valueType = precApp, mapOf(key.valueType, elem.valueType)
+			return p
+		}
+	}
+	elem := t.project(atom("v", kTerm).typed(*p.elem), other.indexed())
+	if elem.text != "v" {
+		p.text, p.prec = p.at(precApp+1)+".map (fun "+binder+" => "+elem.text+")", precApp
+	}
+	p.elem = &elem.valueType
+	return p
+}
+
+func mixedDomains(a, b *numDom) bool {
+	return a != nil && b != nil && (a.float != b.float || a.unsigned != b.unsigned)
+}
+
+// dyn preserves the operand's Lean type. A conditional or collection needs
+// one carrier at every level, including map keys. An empty literal leaves
+// its element type open for the other operand to supply.
+func checkCarriers(context string, a, b valueType) error {
+	if a.dom != nil && b.dom != nil && a.dom != b.dom {
+		return fmt.Errorf("unsupported: CEL %s requires matching numeric types, got %s and %s", context, a.dom.lean, b.dom.lean)
+	}
+	if x, y := a.carrier(), b.carrier(); x != "" && y != "" && x != y {
+		return fmt.Errorf("unsupported: CEL %s requires matching types, got %s and %s", context, x, y)
+	}
+	if a.message != "" && b.message != "" && a.message != b.message {
+		return fmt.Errorf("unsupported: CEL %s requires matching message types, got %s and %s", context, a.message, b.message)
+	}
+	if a.key != nil && b.key != nil {
+		if err := checkCarriers(context, *a.key, *b.key); err != nil {
+			return err
+		}
+	}
+	if a.elem != nil && b.elem != nil {
+		return checkCarriers(context, *a.elem, *b.elem)
+	}
+	return nil
+}
+
+func (v valueType) carrier() string {
+	if v.dom != nil {
+		return v.dom.lean
+	}
+	switch v.scalar {
+	case PathBool:
+		return "Bool"
+	case PathMessage, PathMessageField:
+		return "message"
+	case PathDuration:
+		return "Cel.Duration"
+	case PathTimestamp:
+		return "Cel.Timestamp"
+	case PathString:
+		return "String"
+	case PathBytes:
+		return "ByteArray"
+	case PathOption:
+		return "Option"
+	case pathNull:
+		return "null"
+	}
+	if v.key != nil {
+		return "Std.HashMap"
+	}
+	if v.elem != nil {
+		return "Array"
+	}
+	return ""
+}
+
+// The empty comparator means native equality suffices. Arrays retain
+// propositional equality in this case. Maps always compare by key, never
+// by the internal bucket layout. Float comparisons use IEEE semantics.
+func collectionComparator(a, b valueType) string {
+	if a.elem == nil && b.elem == nil {
+		if mixedDomains(a.dom, b.dom) {
+			return "Cel.Numeric.equal"
+		}
+		if a.dom == domF64 || b.dom == domF64 {
+			return "Cel.floatEq"
+		}
+		return ""
+	}
+	equal := collectionComparator(a.indexed(), b.indexed())
+	if a.key != nil || b.key != nil {
+		if equal == "" {
+			equal = "(· == ·)"
+		}
+		return "(Cel.mapEqBy " + equal + ")"
+	}
+	if equal == "" {
+		return ""
+	}
+	return "(fun xs ys => Array.isEqv xs ys " + equal + ")"
+}
+
+func (t *translator) comparableCollections(l, r piece) (piece, piece, string) {
+	l, r = t.project(l, r.valueType), t.project(r, l.valueType)
+	return l, r, collectionComparator(l.valueType, r.valueType)
 }
 
 // widenFloat lifts a `float` value to `Float` before it meets anything
@@ -190,11 +540,38 @@ func (t *translator) widenFloat(p piece) piece {
 	return t.widen(p)
 }
 
+// numericValue fixes a constant's Lean type where there is no field to infer
+// it from, or inferring from another branch would narrow it. Computed values
+// already carry their domain. Floating literals use Float.ofBits directly.
+func (t *translator) numericValue(p piece) piece {
+	p = t.widen(p)
+	if p.num == nil || p.dom != nil {
+		return p
+	}
+	switch p.num.kind {
+	case constInt:
+		p.dom = domI64
+	case constUint:
+		p.dom = domU64
+	case constDouble:
+		p.dom = domF64
+		return p
+	}
+	p.text, p.prec = "("+p.text+" : "+p.dom.lean+")", precAtom
+	return p
+}
+
 // unifyWidth makes two comparable proto scalars elaborate at a common Lean
 // type by widening the narrower one (CEL compares int32 and int64, or float
 // and double, fields directly; Lean's fixed-width types would not unify).
 // Mixed signedness is a Lean type error either way and is left alone.
 func (t *translator) unifyWidth(l, r piece) (piece, piece) {
+	if l.sizeTerm && r.dom != nil {
+		l = t.widen(l)
+	}
+	if r.sizeTerm && l.dom != nil {
+		r = t.widen(r)
+	}
 	if l.dom == nil || r.dom == nil || l.dom == r.dom {
 		return l, r
 	}
@@ -213,6 +590,9 @@ func (t *translator) unifyWidth(l, r piece) (piece, piece) {
 // numericFamily preserves the CEL literal's own type. In particular an integer
 // literal meeting a double must not first round to that double's precision.
 func numericFamily(p piece) string {
+	if p.sizeTerm {
+		return "Int64"
+	}
 	if p.num != nil {
 		switch p.num.kind {
 		case constInt:
@@ -236,12 +616,7 @@ func numericFamily(p piece) string {
 }
 
 func (t *translator) exactNumeric(p piece, family string) string {
-	p = t.widen(p)
-	text := p.at(precApp + 1)
-	if p.num != nil {
-		text = "(" + p.text + " : " + family + ")"
-	}
-	return "(Cel.Numeric.of" + family + " " + text + ")"
+	return "(Cel.Numeric.of" + family + " " + t.numericValue(p).at(precApp+1) + ")"
 }
 
 // mixedComparison is selected only when both source scalar families are known

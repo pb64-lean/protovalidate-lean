@@ -51,7 +51,7 @@ structure Native where
   timestampFormat : Int → String
   durationFormat : Int → String
   defaultField : String → String → Option (Bool × Value)
-  now : Int := 0
+  now : Int
 
 /-- Exact IEEE-754 binary64 observations, with finite values represented as
 integer ratios. Numeric overload selection determines operand promotion. -/

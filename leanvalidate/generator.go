@@ -136,6 +136,9 @@ func newMsgInfo(m *protogen.Message) (*msgInfo, error) {
 	mi := &msgInfo{msg: m, fieldRules: map[string]fieldRuleSet{}}
 	if opts, ok := m.Desc.Options().(*descriptorpb.MessageOptions); ok && opts != nil {
 		if mr, ok := proto.GetExtension(opts, validatepb.E_Message).(*validatepb.MessageRules); ok && mr != nil {
+			if err := checkRuleFields(mr.ProtoReflect()); err != nil {
+				return mi, err
+			}
 			mi.msgRules = withBareExpressions(mr.GetCel(), mr.GetCelExpression())
 			mi.msgOneofs = mr.GetOneof()
 		}
@@ -196,29 +199,34 @@ func newMsgInfo(m *protogen.Message) (*msgInfo, error) {
 		}
 	}
 	for _, o := range m.Oneofs {
-		if !o.Desc.IsSynthetic() && oneofRequired(o) {
+		if o.Desc.IsSynthetic() {
+			continue
+		}
+		rules := oneofRules(o)
+		if err := checkRuleFields(rules.ProtoReflect()); err != nil {
+			return mi, fmt.Errorf("oneof %s: %w", o.Desc.Name(), err)
+		}
+		if rules.GetRequired() {
 			mi.hasOwn = true
 		}
 	}
 	return mi, nil
 }
 
-// oneofRequired reads (buf.validate.oneof).required.
-func oneofRequired(o *protogen.Oneof) bool {
-	opts, ok := o.Desc.Options().(*descriptorpb.OneofOptions)
-	if !ok || opts == nil {
-		return false
-	}
-	or, ok := proto.GetExtension(opts, validatepb.E_Oneof).(*validatepb.OneofRules)
-	return ok && or.GetRequired()
+func oneofRules(o *protogen.Oneof) *validatepb.OneofRules {
+	opts, _ := o.Desc.Options().(*descriptorpb.OneofOptions)
+	rules, _ := proto.GetExtension(opts, validatepb.E_Oneof).(*validatepb.OneofRules)
+	return rules
 }
 
-// withBareExpressions appends the `cel_expression` string shorthand (rules
-// with no id/message) to the structured `cel` rules.
+func oneofRequired(o *protogen.Oneof) bool { return oneofRules(o).GetRequired() }
+
+// withBareExpressions expands cel_expression using the expression itself
+// as the rule ID, as specified for both message and field shorthand.
 func withBareExpressions(rules []*validatepb.Rule, bare []string) []*validatepb.Rule {
 	out := rules
 	for _, e := range bare {
-		out = append(out, validatepb.Rule_builder{Expression: proto.String(e)}.Build())
+		out = append(out, validatepb.Rule_builder{Id: proto.String(e), Expression: proto.String(e)}.Build())
 	}
 	return out
 }

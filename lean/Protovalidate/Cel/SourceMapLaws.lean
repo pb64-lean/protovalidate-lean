@@ -42,6 +42,13 @@ namespace Cel.Source.Compiler
   apply Bool.eq_iff_iff.mpr
   simp [Int.compare_eq_eq, Int64.toInt_inj]
 
+@[simp] theorem numeric_equal_unsigned (a b : UInt64) :
+    Cel.Numeric.equal (Cel.Numeric.ofUInt64 a) (Cel.Numeric.ofUInt64 b) = decide (a = b) := by
+  apply Bool.eq_iff_iff.mpr
+  simp [Cel.Numeric.equal, Cel.Numeric.compare, Cel.Numeric.comparisonNumbers,
+    Cel.Numeric.number, Cel.Numeric.ofUInt64, Cel.Numeric.Number.compare]
+  rw [Int.ofNat_inj, UInt64.toNat_inj]
+
 @[simp] theorem numeric_equal_unsigned_signed (a : UInt64) (b : Int64) :
     Cel.Numeric.equal (Cel.Numeric.ofUInt64 a) (Cel.Numeric.ofInt64 b) = decide ((a.toNat : Int) = b.toInt) := by
   simp [Cel.Numeric.equal, Cel.Numeric.compare, Cel.Numeric.comparisonNumbers,
@@ -81,6 +88,144 @@ instance (priority := low) [Reflect α] [Reflect β] [NumericView α] [NumericVi
     (native : Primitives.Native) : MembershipEquality native α β where
   compare a b := Cel.Numeric.equal (NumericView.value a) (NumericView.value b)
   correct a b := equal_from_apply native _ _ _ (numeric_equal native a b)
+
+section
+open Primitives
+
+/-- Relate heterogeneous representations at every depth allowed by the
+reflected value. Descending through a list consumes one unit of fuel. -/
+class RecursiveEq (native : Native) (α β : Type) [Reflect α] [Reflect β] where
+  compare : α → β → Bool
+  correct : ∀ (n : Nat) (a : α) (b : β), depth (reflect a) ≤ n →
+    equalAt native n (reflect a) (reflect b) = .ok (compare a b)
+
+instance (native : Native) [Reflect α] [Reflect β] [NumericView α] [NumericView β] :
+    RecursiveEq native α β where
+  compare a b := Cel.Numeric.equal (NumericView.value a) (NumericView.value b)
+  correct n a b h := by
+    rw [← NumericView.preserves a, numeric_depth] at h
+    cases n with
+    | zero => contradiction
+    | succ n =>
+      rw [← NumericView.preserves a, ← NumericView.preserves b]
+      simp only [equalAt, comparisonNumbers_reflect, equal_ofNumeric, Cel.Numeric.equal, Cel.Numeric.compare]
+
+-- After widening protobuf floats, nested lists use the same IEEE comparison
+-- as scalar membership. In particular, NaN does not equal itself.
+instance (native : Native) [Floating native] : RecursiveEq native Float Float where
+  compare := Cel.floatEq
+  correct n a b h := by
+    rw [← NumericView.preserves a, numeric_depth] at h
+    cases n
+    · contradiction
+    · rw [← (Floating.ieee (native := native)).equal]
+      rfl
+
+instance (native : Native) : RecursiveEq native String String where
+  compare := (· == ·)
+  correct n _ _ h := by
+    cases n
+    · simp [depth, reflect, Reflect.reflect] at h
+    · rfl
+
+instance (native : Native) : RecursiveEq native Bool Bool where
+  compare := (· == ·)
+  correct n _ _ h := by
+    cases n
+    · simp [depth, reflect, Reflect.reflect] at h
+    · rfl
+
+instance (native : Native) : RecursiveEq native ByteArray ByteArray where
+  compare := (· == ·)
+  correct n a b h := by
+    cases n
+    · simp [depth, reflect, Reflect.reflect] at h
+    · rw [bytes_beq_toList]
+      rfl
+
+def listCompare (xs : List α) (ys : List β) (cmp : α → β → Bool) : Bool :=
+  xs.length == ys.length && (xs.zip ys).all (fun p => cmp p.1 p.2)
+
+instance (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] :
+    RecursiveEq native (List α) (List β) where
+  compare xs ys := listCompare xs ys (RecursiveEq.compare (native := native))
+  correct fuel xs ys bound := by
+    change depth (.list (xs.map reflect)) ≤ fuel at bound
+    rw [depth] at bound
+    cases fuel with
+    | zero => omega
+    | succ n =>
+      have below (x : α) (mem : x ∈ xs) : depth (reflect x) ≤ n := by
+        have h : depth (reflect x) ∈ (xs.map reflect).map depth :=
+          List.mem_map_of_mem (List.mem_map_of_mem mem)
+        rw [List.foldl_max_eq_max (List.ne_nil_of_mem h)] at bound
+        have := List.le_max_of_mem h
+        omega
+      change equalAt native (n+1) (.list (xs.map reflect)) (.list (ys.map reflect)) = _
+      rw [equalAt]
+      by_cases same : xs.length = ys.length
+      · simp only [comparisonNumbers?, numericValue?, List.length_map, same, bne_self_eq_false,
+          Bool.false_eq_true, ↓reduceIte, listCompare, beq_self_eq_true, Bool.true_and]
+        change ((xs.map reflect).zip (ys.map reflect)).allM (fun p => equalAt native n p.1 p.2) = .ok _
+        clear bound same
+        induction xs generalizing ys with
+        | nil => simp [pure, Except.pure]
+        | cons x xs ih =>
+          cases ys with
+          | nil => simp [pure, Except.pure]
+          | cons y ys =>
+            simp only [List.forall_mem_cons] at below
+            cases h : RecursiveEq.compare (native := native) x y <;>
+              simp [RecursiveEq.correct n x y below.1, ih ys below.2, h,
+                bind, Except.bind, pure, Except.pure]
+      · simp [comparisonNumbers?, numericValue?, listCompare, same, pure, Except.pure]
+
+instance (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] :
+    MembershipEquality native (List α) (List β) where
+  compare := RecursiveEq.compare (native := native)
+  correct xs ys := RecursiveEq.correct _ xs ys (Nat.le_add_right _ _)
+
+instance (priority := low) (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] :
+    Binary native .equal (List α) (List β) Bool where
+  run xs ys := some (RecursiveEq.compare (native := native) xs ys)
+  correct xs ys := by
+    change RepresentsValue _ (do pure (.boolean (← equal native (reflect xs) (reflect ys))))
+    rw [MembershipEquality.correct]
+    exact RepresentsValue.some _
+
+theorem isEqv_listCompare (xs ys : List α) (cmp : α → α → Bool) :
+    xs.isEqv ys cmp = listCompare xs ys cmp := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [listCompare]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [listCompare]
+    | cons y ys =>
+      cases h : cmp x y <;> simp [List.isEqv, h, ih, listCompare]
+
+theorem beq_listCompare [BEq α] (xs ys : List α) :
+    (xs == ys) = listCompare xs ys (· == ·) :=
+  Eq.trans List.beq_eq_isEqv (isEqv_listCompare xs ys _)
+
+-- Move each projection into the comparator. Nested literals can then
+-- compare their elements even when the two sides use different carriers.
+theorem listCompare_map_left (xs : List α) (ys : List β) (f : α → γ) (cmp : γ → β → Bool) :
+    listCompare (xs.map f) ys cmp = listCompare xs ys (fun x y => cmp (f x) y) := by
+  simp only [listCompare, List.length_map, List.zip_map_left, List.all_map, Function.comp_def, Prod.map, id_eq]
+
+theorem listCompare_map_right (xs : List α) (ys : List β) (f : β → γ) (cmp : α → γ → Bool) :
+    listCompare xs (ys.map f) cmp = listCompare xs ys (fun x y => cmp x (f y)) := by
+  simp only [listCompare, List.length_map, List.zip_map_right, List.all_map, Function.comp_def, Prod.map, id_eq]
+
+theorem listCompare_cons_left (x : α) (xs : List α) (ys : List β) (cmp : α → β → Bool) :
+    listCompare (x :: xs) ys cmp = (ys.head?.any (cmp x) && listCompare xs ys.tail cmp) := by
+  cases ys <;> simp [listCompare, Bool.and_left_comm]
+
+theorem listCompare_nil_left (ys : List β) (cmp : α → β → Bool) :
+    listCompare [] ys cmp = ys.isEmpty := by
+  cases ys <;> simp [listCompare]
+
+end
 
 class Elements (collection : Type) (element : outParam Type)
     [Reflect collection] [Reflect element] where
@@ -211,45 +356,145 @@ instance (native : Primitives.Native)
   run value key := value[key]?
   correct := hashMap_index_represents native
 
-def mapSelect [Reflect α]
-    (receiver : ValueCertificate native environment fuel receiverSource (Std.HashMap String α))
-    (name : String) :
-    ValueCertificate native environment (fuel + 1) (.select receiverSource name false) α where
-  value := receiver.value.bind fun value => value[name]?
-  correct := receiver.correct.bind _ _ fun value => hashMap_index_represents native value name
+/-- Searching by a CEL key is equivalent to checking that it fits the
+protobuf type and then searching the original map. -/
+theorem checked_hashMap_index_represents (native : Primitives.Native)
+    [BEq α] [Hashable α] [LawfulBEq α] [Reflect α] [Reflect β]
+    [BEq γ] [LawfulBEq γ] [Reflect γ] [KeyEquality native γ]
+    (widen : α → γ) (narrow : γ → α) (roundTrip : ∀ a, narrow (widen a) = a)
+    (observed : ∀ a, reflect (widen a) = reflect a)
+    (value : Std.HashMap α β) (key : γ) :
+    RepresentsValue (if widen (narrow key) == key then value[narrow key]? else none)
+      (Source.index native (reflect value) (reflect key)) := by
+  have lookup := mapLookup_represents native (KeyEquality.correct (native := native)) key
+    (value.toList.map fun (a, b) => (widen a, b))
+  simp only [List.find?_map, List.map_map, Option.map_map, Function.comp_def, observed] at lookup
+  by_cases fits : widen (narrow key) = key
+  · have same (a : α) : (widen a == key) = (a == narrow key) := by
+      apply Bool.eq_iff_iff.mpr
+      simp only [beq_iff_eq]
+      exact ⟨fun h => (roundTrip a).symm.trans (congrArg narrow h),
+        fun h => (congrArg widen h).trans fits⟩
+    rw [ite_eq_left (beq_iff_eq.mpr fits), ← hashMap_find_value]
+    simp only [same] at lookup
+    exact lookup
+  · have absent : value.toList.find? (fun entry => widen entry.1 == key) = none := by
+      apply List.find?_eq_none.mpr
+      intro entry _ h
+      exact fits (by rw [← eq_of_beq h, roundTrip])
+    rw [ite_eq_right (mt beq_iff_eq.mp fits)]
+    rw [absent, Option.map_none] at lookup
+    exact lookup
 
-theorem hashMap_has_represents (native : Primitives.Native) {α : Type} [Reflect α]
-    (value : Std.HashMap String α) (name : String) :
-    RepresentsValue (some (value[name]?).isSome) (Source.select native (reflect value) name true) := by
-  have observed := membership_represents native name value
-  have anyMap {α β : Type} (values : List α) (f : α → β) (p : β → Except Fault Bool) :
-      (values.map f).anyM p = values.anyM (fun value => p (f value)) := by
-    induction values with
-    | nil => simp
-    | cons head tail ih => simp only [List.map_cons, List.anyM_cons, ih]
-  have sourceSame : Source.membership native (reflect name) (reflect value) =
-      Source.select native (reflect value) name true := by
-    simp [Source.membership, Source.select, Source.elements, reflect, Reflect.reflect,
-      List.map_map, anyMap, bind, Except.bind]
-  rw [sourceSame] at observed
-  have same : (value[name]?).isSome =
-      (Elements.values value).any (ElementEquality.compare (native := native) name) := by
-    rw [← hashMap_find_value]
-    simp only [Elements.values, ElementEquality.compare, Option.isSome_map,
-      List.isSome_find?, List.any_map]
-    congr 1
-    funext entry
-    exact BEq.comm
-  rw [same]
-  exact observed
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap Int32 β) Int64 β where
+  run := Cel.lookupInt32?
+  correct := checked_hashMap_index_represents native Int32.toInt64 Int64.toInt32
+    Int32.toInt32_toInt64 Primitives.reflect_int32_widen
 
-def mapHas [Reflect α]
-    (receiver : ValueCertificate native environment fuel receiverSource (Std.HashMap String α))
-    (name : String) :
-    ValueCertificate native environment (fuel + 1)
-      (.call "has" none [.select receiverSource name false]) Bool where
-  value := receiver.value.bind fun value => some (value[name]?).isSome
-  correct := receiver.correct.bind _ _ fun value => hashMap_has_represents native value name
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap UInt32 β) UInt64 β where
+  run := Cel.lookupUInt32?
+  correct := checked_hashMap_index_represents native UInt32.toUInt64 UInt64.toUInt32
+    UInt32.toUInt32_toUInt64 Primitives.reflect_uint32_widen
+
+/-- A dynamic integer key can be converted before lookup when this preserves
+every key comparison. An out-of-range key matches no entry. -/
+theorem converted_map_index (native : Primitives.Native)
+    [Reflect α] [Reflect β] [Reflect γ] [Reflect δ]
+    (entries : List (α × β)) (key : δ) (valid : Bool) (converted : γ)
+    (same : ∀ candidate : α, keyEqual native (reflect key) (reflect candidate) =
+      if valid then keyEqual native (reflect converted) (reflect candidate) else .ok false)
+    {result : Option β} (correct : RepresentsValue result
+      (mapLookup native (reflect converted) (entries.map fun (a, b) => (reflect a, reflect b)))) :
+    RepresentsValue (if valid then result else none)
+      (mapLookup native (reflect key) (entries.map fun (a, b) => (reflect a, reflect b))) := by
+  have lookup (entries : List (α × β)) :
+      mapLookup native (reflect key) (entries.map fun (a, b) => (reflect a, reflect b)) =
+        if valid then mapLookup native (reflect converted) (entries.map fun (a, b) => (reflect a, reflect b))
+        else .error .missingValue := by
+    induction entries with
+    | nil => simp [mapLookup]
+    | cons entry rest ih =>
+      simp only [List.map_cons, mapLookup, same, ih]
+      split <;> simp [bind, Except.bind]
+  rw [lookup]
+  split
+  · exact correct
+  · exact RepresentsValue.error _
+
+theorem signed_key_unsigned (native : Primitives.Native) (key : Int64) (candidate : UInt64) :
+    keyEqual native (reflect key) (reflect candidate) =
+      if Cel.toUIntOk key then keyEqual native (reflect (Cel.toUInt key)) (reflect candidate)
+      else .ok false := by
+  rw [membership_keyEqual_reflect, KeyEquality.correct]
+  change Except.ok (Cel.Numeric.equal (Cel.Numeric.ofInt64 key) (Cel.Numeric.ofUInt64 candidate)) =
+    if decide (0 ≤ key) then .ok (candidate == key.toUInt64) else .ok false
+  rw [numeric_equal_signed_unsigned]
+  by_cases valid : 0 ≤ key
+  · have converted : key.toUInt64.toNat = key.toInt.toNat := by
+      rw [Int64.toNat_toUInt64_of_le valid]
+      rfl
+    simp only [valid, decide_true, ite_true, Except.ok.injEq]
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq, beq_iff_eq, ← UInt64.toNat_inj, converted]
+    have : 0 ≤ key.toInt := by simpa using Int64.le_iff_toInt_le.mp valid
+    omega
+  · have neg : key.toInt < 0 := by
+      simp [Int64.le_iff_toInt_le] at valid
+      exact valid
+    simp [valid, show key.toInt ≠ candidate.toNat by omega]
+
+theorem unsigned_key_signed (native : Primitives.Native) (key : UInt64) (candidate : Int64) :
+    keyEqual native (reflect key) (reflect candidate) =
+      if Cel.toIntOk key then keyEqual native (reflect (Cel.toInt key)) (reflect candidate)
+      else .ok false := by
+  rw [membership_keyEqual_reflect, KeyEquality.correct]
+  change Except.ok (Cel.Numeric.equal (Cel.Numeric.ofUInt64 key) (Cel.Numeric.ofInt64 candidate)) =
+    if decide (key.toNat < 2 ^ 63) then .ok (candidate == key.toInt64) else .ok false
+  rw [numeric_equal_unsigned_signed]
+  by_cases valid : key.toNat < 2 ^ 63
+  · have converted : key.toInt64.toInt = key.toNat := by
+      change key.toBitVec.toInt = key.toNat
+      exact BitVec.toInt_eq_toNat_of_lt (by change 2 * key.toNat < 2 ^ 64; omega)
+    simp only [valid, decide_true, ite_true, Except.ok.injEq]
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq, beq_iff_eq, ← Int64.toInt_inj, converted]
+    exact eq_comm
+  · have := candidate.toInt_lt
+    simp only [valid, decide_false, Bool.false_eq_true, ite_false, Except.ok.injEq,
+      decide_eq_false_iff_not]
+    omega
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap UInt64 β) Int64 β where
+  run value key := if Cel.toUIntOk key then value[Cel.toUInt key]? else none
+  correct value key :=
+    converted_map_index native value.toList key (Cel.toUIntOk key) (Cel.toUInt key)
+      (signed_key_unsigned native key) (Index.correct (native := native) value (Cel.toUInt key))
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap UInt32 β) Int64 β where
+  run value key := if Cel.toUIntOk key then Cel.lookupUInt32? value (Cel.toUInt key) else none
+  correct value key :=
+    converted_map_index native value.toList key (Cel.toUIntOk key) (Cel.toUInt key)
+      (fun candidate => by rw [← Primitives.reflect_uint32_widen]; exact signed_key_unsigned native key _)
+      (Index.correct (native := native) value (Cel.toUInt key))
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap Int64 β) UInt64 β where
+  run value key := if Cel.toIntOk key then value[Cel.toInt key]? else none
+  correct value key :=
+    converted_map_index native value.toList key (Cel.toIntOk key) (Cel.toInt key)
+      (unsigned_key_signed native key) (Index.correct (native := native) value (Cel.toInt key))
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap Int32 β) UInt64 β where
+  run value key := if Cel.toIntOk key then Cel.lookupInt32? value (Cel.toInt key) else none
+  correct value key :=
+    converted_map_index native value.toList key (Cel.toIntOk key) (Cel.toInt key)
+      (fun candidate => by rw [← Primitives.reflect_int32_widen]; exact unsigned_key_signed native key _)
+      (Index.correct (native := native) value (Cel.toInt key))
 
 def all [Reflect α] [Reflect β] [Elements β α]
     (receiver : ValueCertificate native environment fuel receiverSource β)

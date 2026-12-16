@@ -799,7 +799,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		if err != nil {
 			return err
 		}
-		res, err := fg.translate(r.GetExpression(), celtolean.Options{ThisFields: thisFields, PathAttrs: attrs, PathFields: paths})
+		res, err := fg.translate(r.GetExpression(), attrs.options(celtolean.Options{ThisFields: thisFields, PathFields: paths}))
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", r.GetId(), err)
 		}
@@ -1028,7 +1028,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		if err != nil {
 			return err
 		}
-		res, err := fg.translate(pr.rule.GetExpression(), celtolean.Options{ThisFields: predViews, PathAttrs: attrs, PathFields: predPaths})
+		res, err := fg.translate(pr.rule.GetExpression(), attrs.options(celtolean.Options{ThisFields: predViews, PathFields: predPaths}))
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", pr.rule.GetId(), err)
 		}
@@ -1038,7 +1038,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		if err != nil {
 			return err
 		}
-		res, err = fg.translate(pr.rule.GetExpression(), celtolean.Options{ThisFields: checkViews, PathAttrs: attrs, PathFields: checkPaths})
+		res, err = fg.translate(pr.rule.GetExpression(), attrs.options(celtolean.Options{ThisFields: checkViews, PathFields: checkPaths}))
 		if err != nil {
 			return fmt.Errorf("message rule %q: %w", pr.rule.GetId(), err)
 		}

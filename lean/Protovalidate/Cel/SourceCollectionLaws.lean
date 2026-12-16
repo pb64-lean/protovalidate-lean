@@ -121,6 +121,39 @@ def ValueCertificate.dyn [Reflect α]
   value := value.value
   correct := by simpa [eval, primitive?] using value.correct
 
+def selectExpr (source : Expr) : List String → Expr
+  | [] => source
+  | field :: rest => selectExpr (.select source field false) rest
+
+def selectFields (native : Primitives.Native) (receiver : Value) : List String → Result
+  | [] => .ok receiver
+  | field :: rest => select native receiver field false >>= fun value => selectFields native value rest
+
+theorem eval_selectExpr (native : Primitives.Native) (environment : Environment) (fuel : Nat)
+    (source : Expr) (fields : List String) :
+    eval native (fuel + fields.length) environment (selectExpr source fields) =
+      (eval native fuel environment source >>= fun receiver => selectFields native receiver fields) := by
+  induction fields generalizing source fuel with
+  | nil =>
+    simp only [List.length_nil, Nat.add_zero, selectExpr, selectFields]
+    cases eval native fuel environment source <;> rfl
+  | cons field rest ih =>
+    rw [List.length_cons, selectExpr, Nat.add_comm rest.length, ← Nat.add_assoc, ih]
+    simp only [eval, bind_assoc, selectFields]
+
+/-- Certify a path at its final value. The source may use a default-object
+sentinel at any intermediate selection, while each Lean getter follows the
+corresponding default message. -/
+def ValueCertificate.selectPath [Reflect α] [Reflect β]
+    (receiver : ValueCertificate native environment fuel source α) (fields : List String)
+    (run : α → Option β)
+    (law : ∀ a, RepresentsValue (run a) (selectFields native (reflect a) fields)) :
+    ValueCertificate native environment (fuel + fields.length) (selectExpr source fields) β where
+  value := receiver.value.bind run
+  correct := by
+    rw [eval_selectExpr]
+    exact receiver.correct.bind _ _ law
+
 theorem RepresentsValue.filterAux [Reflect α] (values acc : List α)
     (compiled : α → Option Bool) (meaning : Value → Result)
     (preserves : ∀ value, RepresentsValue (compiled value) (meaning (reflect value))) :
@@ -349,6 +382,88 @@ theorem equal_from_apply (native : Primitives.Native) (a b : Value) (result : Bo
       simpa [observed, bind, Except.bind, pure, Except.pure] using preserves
     exact congrArg Except.ok same
 
+section
+open Primitives
+
+/-- CEL compares list lengths first, then compares corresponding elements at
+the remaining recursion depth. Scalar equality works at any positive depth. -/
+theorem list_isEqv (native : Native) [Reflect α] (compare : α → α → Bool)
+    (scalar : ∀ n (a b : α), equalAt native (n + 1) (reflect a) (reflect b) = .ok (compare a b))
+    (xs ys : List α) :
+    RepresentsValue (some (xs.isEqv ys compare)) (Primitives.apply native .equal [reflect xs, reflect ys]) := by
+  have pairs (n : Nat) (as bs : List α) (same : as.length = bs.length) :
+      ((as.map reflect).zip (bs.map reflect)).allM (fun (x, y) => equalAt native (n + 1) x y) =
+        .ok (as.isEqv bs compare) := by
+    induction as generalizing bs with
+    | nil => cases bs <;> simp_all [pure, Except.pure]
+    | cons a as ih =>
+      cases bs with
+      | nil => simp at same
+      | cons b bs =>
+        simp only [List.length_cons, Nat.succ.injEq] at same
+        cases h : compare a b <;>
+          simp [List.isEqv, h, scalar, ih bs same, bind, Except.bind, pure, Except.pure]
+  change RepresentsValue _ (do pure (.boolean (← equal native (reflect xs) (reflect ys))))
+  suffices h : equal native (reflect xs) (reflect ys) = .ok (xs.isEqv ys compare) from by
+    rw [h]
+    exact RepresentsValue.some _
+  change equal native (.list (xs.map reflect)) (.list (ys.map reflect)) = _
+  unfold equal
+  rw [depth, depth, Nat.add_comm 1, Nat.add_comm 1, Nat.add_succ, Nat.succ_add, equalAt]
+  by_cases same : xs.length = ys.length
+  · simp only [comparisonNumbers?, numericValue?, List.length_map, same,
+      bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    exact pairs _ _ _ same
+  · simp [comparisonNumbers?, numericValue?, List.isEqv_eq_decide, same, pure, Except.pure]
+
+theorem list_equal (native : Native) [Reflect α] [DecidableEq α]
+    (scalar : ∀ n (a b : α), equalAt native (n + 1) (reflect a) (reflect b) = .ok (decide (a = b)))
+    (xs ys : List α) :
+    RepresentsValue (some (decide (xs = ys))) (Primitives.apply native .equal [reflect xs, reflect ys]) := by
+  have same : xs.isEqv ys (· == ·) = decide (xs = ys) := by
+    apply Bool.eq_iff_iff.mpr
+    simp
+  rw [← same]
+  exact list_isEqv native _ scalar xs ys
+
+instance (native : Native) : Binary native .equal (List Int64) (List Int64) Bool where
+  run a b := some (decide (a = b))
+  correct := list_equal native (by
+    intro n a b
+    simpa only [equalAt, equal, depth, reflect, Reflect.reflect] using
+      equal_from_apply native _ _ _ (signed_equal native a b))
+
+instance (native : Native) : Binary native .equal (List UInt64) (List UInt64) Bool where
+  run a b := some (decide (a = b))
+  correct := list_equal native (by
+    intro n a b
+    simpa only [equalAt, equal, depth, reflect, Reflect.reflect] using
+      equal_from_apply native _ _ _ (unsigned_equal native a b))
+
+theorem reflect_numeric_list [Reflect α] [NumericView α] (xs : List α) :
+    reflect (xs.map NumericView.value) = reflect xs := by
+  change Value.list ((xs.map NumericView.value).map reflect) = .list (xs.map reflect)
+  simp only [List.map_map, Function.comp_def, NumericView.preserves]
+
+instance (native : Native) [Reflect α] [Reflect β] [NumericView α] [NumericView β]
+    [MixedNumeric α β] : Binary native .equal (List α) (List β) Bool where
+  run xs ys := some ((xs.map NumericView.value).isEqv (ys.map NumericView.value) Cel.Numeric.equal)
+  correct xs ys := by
+    have scalar (n : Nat) (a b : Cel.Numeric.Value) :
+        equalAt native (n + 1) (reflect a) (reflect b) = .ok (Cel.Numeric.equal a b) := by
+      simp only [equalAt, comparisonNumbers_reflect, equal_ofNumeric, Cel.Numeric.equal, Cel.Numeric.compare]
+    simpa only [reflect_numeric_list] using list_isEqv native Cel.Numeric.equal scalar
+      (xs.map NumericView.value) (ys.map NumericView.value)
+
+instance (native : Native) [Floating native] : Binary native .equal (List Float) (List Float) Bool where
+  run xs ys := some (xs.isEqv ys Cel.floatEq)
+  correct := list_isEqv native Cel.floatEq (by
+    intro n a b
+    simpa only [equalAt, equal, depth, reflect, Reflect.reflect] using
+      equal_from_apply native _ _ _ (double_equal native (Floating.ieee (native := native)) a b))
+
+end
+
 instance (native : Primitives.Native) : ElementEquality native Int64 where
   compare a b := decide (a = b)
   correct a b := equal_from_apply native _ _ _ (Primitives.signed_equal native a b)
@@ -391,6 +506,13 @@ instance [Reflect α] (native : Primitives.Native) : Unary native .size (List α
     some (Int64.ofNat values.length) else none
   correct values := by
     simpa [reflect, Reflect.reflect] using Primitives.array_size_represents native values.toArray
+
+/-- A Boolean collection element has a value exactly when it evaluates to
+true or to false. Express that test as a single guard for option_mapM_guard. -/
+theorem option_bool_guard (yes no : Prop) [Decidable yes] [Decidable no] :
+    (if yes then some true else if no then some false else none) =
+      if yes ∨ no then some (decide yes) else none := by
+  by_cases h : yes <;> by_cases n : no <;> simp [h, n]
 
 @[simp] theorem option_mapM_guard (values : List α) (condition : α → Prop)
     [DecidablePred condition] (value : α → β) :

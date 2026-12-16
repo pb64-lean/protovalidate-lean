@@ -85,6 +85,19 @@ instance : Add (Array α) := ⟨(· ++ ·)⟩
 
 namespace Cel
 
+/-- A CEL lookup uses a 64-bit key. Only query the protobuf map when the
+key survives conversion to the stored type and back. -/
+def lookupInt32? (m : Std.HashMap Int32 α) (key : Int64) : Option α :=
+  if key.toInt32.toInt64 == key then m[key.toInt32]? else none
+
+def lookupUInt32? (m : Std.HashMap UInt32 α) (key : UInt64) : Option α :=
+  if key.toUInt32.toUInt64 == key then m[key.toUInt32]? else none
+
+/-- CEL map equality observes keys and values independently of insertion order. -/
+def mapEqBy [BEq κ] [Hashable κ] (equal : α → α → Bool)
+    (a b : Std.HashMap κ α) : Bool :=
+  a.size == b.size && a.all fun k v => b[k]?.any (equal v)
+
 /-! ## contains -/
 
 /-- CEL `contains` dispatch: substring on `String`/`ByteArray` (protovalidate

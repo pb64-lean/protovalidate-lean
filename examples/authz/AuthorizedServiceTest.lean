@@ -69,11 +69,12 @@ def rewriteCreateCall (call : Valid.ExampleService.CreateCall) :
     Valid.ExampleService.CreateCall :=
   { call with request := call.request }
 
-private def policyResult (principalId requestId : UInt64) (roles : Array String) :
+private def policyResult (principalId requestId : UInt64) (roles : Array String)
+    (fields : CreateRequest := {}) :
     Option String := do
   let principal ← (pb64.authz.v1.Valid.Principal.validate {
     id := principalId, roles := roles }).toOption
-  let request ← (Valid.CreateRequest.validate {
+  let request ← (Valid.CreateRequest.validate { fields with
     user_id := requestId, name := "widget" }).toOption
   pure <| match Valid.ExampleService.CreateCheckPolicy principal request with
     | .ok _ => "ok"
@@ -101,11 +102,22 @@ private def expectValid (result : Except Protovalidate.Violation α) : IO α :=
   | .error violation => throw (IO.userError s!"unexpected violation: {violation}")
 
 def main : IO Unit := do
+  let create := fun fields => AuthzExampleTest.policyResult 8 8 #["editor"] fields
   let cases := [
     (AuthzExampleTest.policyResult 8 7 #["editor"], some "authz.create.self"),
     (AuthzExampleTest.policyResult 8 8 #["viewer"], some "authz.create.editor"),
     (AuthzExampleTest.policyResult 8 8 #["editor"], some "ok"),
-    (AuthzExampleTest.policyResult 8 8 #["admin"], some "ok")]
+    (AuthzExampleTest.policyResult 8 8 #["admin"], some "ok"),
+    (create { delegation_id := some 7 }, some "authz.create.delegation"),
+    (create { note := some (String.ofList (List.replicate 65 'a')) }, some "authz.create.note"),
+    (create { contact := some (.email "user@other.example") }, some "authz.create.email"),
+    (create { labels := Std.HashMap.ofList [("env", "staging")] }, some "authz.create.environment"),
+    (create { items := #[{ quantity := 0 }] }, some "authz.create.items"),
+    (create { items := #[{ quantity := 1, note := some "" }] }, some "authz.create.items"),
+    (create { delegation_id := some 8, note := some (String.ofList (List.replicate 64 'a')),
+              contact := some (.email "user@example.com"),
+              labels := Std.HashMap.ofList [("env", "production")],
+              items := #[{ quantity := 1 }] }, some "ok")]
   for (actual, expected) in cases do
     if actual != expected then
       throw (IO.userError s!"policy result {actual} did not equal {expected}")
@@ -126,6 +138,31 @@ def main : IO Unit := do
     id := 8, roles := #["editor"] }
   let request ← expectValid <| authz.example.v1.Valid.CreateRequest.validate {
     user_id := 8, name := "widget" }
+
+  let select := fun (id itemId : UInt64) =>
+    match authz.example.v1.Valid.SelectionService.SelectCheckPolicy editor
+        { id, items := #[{ id := itemId }] } with
+    | .ok _ => none
+    | .fail _ violation => some violation.ruleId
+  unless select 8 9 == some "select.match" do
+    throw (IO.userError "exists_one compared the item with itself")
+  unless select 0 0 == some "select.defined" do
+    throw (IO.userError "list construction swallowed division by zero")
+  unless (select 8 8).isNone && (select 1 1).isNone do
+    throw (IO.userError "matching selection with a defined Boolean failed")
+
+  -- Only the explicit null branch yields null. Reading an unset protobuf
+  -- message field returns the default instance.
+  let childCases : List (authz.example.v1.ChildRequest × Bool) := [
+    ({ user_id := 0, child := none }, false),
+    ({ user_id := 0, child := some {} }, false),
+    ({ user_id := 1, child := none }, true),
+    ({ user_id := 1, child := some {} }, true)]
+  for (input, expected) in childCases do
+    let nonNull := authz.example.v1.Valid.SelectionService.RequireChildValidatePolicy editor input
+    let isNull := authz.example.v1.Valid.SelectionService.RequireNoChildValidatePolicy editor input
+    unless nonNull.isOk == expected && isNull.isOk == !expected do
+      throw (IO.userError s!"wrong null comparison for user {input.user_id}, child present {input.child.isSome}")
 
   -- Service registration preflights the complete method batch. Registering
   -- the same service twice must fail before any second entry can shadow the

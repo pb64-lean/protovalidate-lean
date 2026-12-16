@@ -90,6 +90,7 @@ def main : IO Unit := do
   ck "arith: i64 mul over" (Cel.mulOk (4611686018427387904 : Int64) 2) false
   ck "arith: i64 neg min" (Cel.negOk (-9223372036854775808 : Int64)) false
   ck "arith: i64 neg ok" (Cel.negOk (-9223372036854775807 : Int64)) true
+  ck "arith: duration neg min" (Cel.negOk (Cel.Duration.mk (-9223372036) (-854775808))) false
   ck "arith: u64 sub under" (Cel.subOk (0 : UInt64) 1) false
   ck "arith: u64 add max" (Cel.addOk (18446744073709551615 : UInt64) 1) false
   ck "arith: u64 mul ok" (Cel.mulOk (3 : UInt64) 5) true
@@ -134,6 +135,10 @@ def main : IO Unit := do
   ck "ipv4 leading zero" ("01.2.3.4".isIp 4) false
   ck "ipv6 compressed" ("2001:db8::8a2e:370:7334".isIp 6) true
   ck "ipv6 v4 tail" ("::ffff:192.168.0.1".isIp 6) true
+  ck "ipv6 uncompressed v4 tail" ("1:2:3:4:5:6:192.0.2.1".isIp 6) true
+  ck "ipv6 v4 before compression" ("192.0.2.1::1".isIp 6) false
+  ck "ipv6 v4 before trailing compression" ("2001:db8:192.0.2.1::".isIp 6) false
+  ck "ipv6 v4 before final group" ("::192.0.2.1:1".isIp 6) false
   ck "ipv6 double comp" ("1::2::3".isIp 6) false
   ck "ip any" ("::1".isIp) true
   -- RFC 4007 zone identifiers: any non-empty suffix after '%'.
@@ -175,6 +180,18 @@ def main : IO Unit := do
   ck "ts not leap" (Timestamp.parse? "2023-02-29T00:00:00Z").isSome false
   ck "dur parse" ((Duration.parse? "1h2m3.5s").map (fun d => (d.seconds, d.nanos)) == some (3723, 500000000)) true
   ck "dur negative" ((Duration.parse? "-300ms").map (·.nanos) == some (-300000000)) true
+  let nanos := fun s => (Duration.parse? s).map (·.toTotalNanos)
+  ck "dur max" (nanos "9223372036854775807ns" == some 9223372036854775807) true
+  ck "dur max truncated" (nanos "9223372036854775807.4ns" == some 9223372036854775807) true
+  ck "dur max rounded overflow" (nanos "9223372036854775807.99999999999999999ns").isSome false
+  ck "dur min" (nanos "-9223372036854775808ns" == some (-9223372036854775808)) true
+  ck "dur min rounded overflow" (nanos "-9223372036854775808.99999999999999999ns").isSome false
+  ck "dur unit divided before multiplication" (nanos "0.00000000005000m" == some 2) true
+  ck "dur fractional precision cutoff" (nanos "0.016000000000000000000024s" == some 15999999) true
+  ck "dur uint64 sum" (nanos "9223372036854775808ns9223372036854775808ns" == some 0) true
+  -- dyn(duration(dyn('9223372036854775807.99999999999999999ns'))) != null
+  ck "dur dynamic overflow vs null"
+    (decide (if Cel.durationOk "9223372036854775807.99999999999999999ns" then True else False)) false
   ck "ts sub" ((timestamp "2030-01-02T00:00:00Z" - timestamp "2030-01-01T00:00:00Z") == duration "24h") true
   ck "ts add" ((timestamp "2030-01-01T00:00:00Z" + duration "48h") == timestamp "2030-01-03T00:00:00Z") true
   ck "dur total hours" ((duration "26h30m").getHours == 26) true

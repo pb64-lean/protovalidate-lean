@@ -5,7 +5,7 @@
 //
 //	cel2lean 'this.size() <= 100'          →  x.size ≤ 100
 //	cel2lean -var s 'this.startsWith("a")' →  s.startsWith "a"
-//	cel2lean -json 'this < now'            →  {"lean": ..., "warnings": [...]}
+//	cel2lean -json 'this < cutoff'            →  {"lean": ..., "warnings": [...]}
 //
 // Batch mode compiles a corpus into a Lean source file asserting that every
 // translation elaborates as a Prop with a Decidable instance:
@@ -13,11 +13,11 @@
 //	cel2lean -batch corpus.tsv -namespace CelCorpus > Corpus.lean
 //
 // The corpus is tab-separated: name, Lean type of `this`, flags, CEL
-// expression. Flags are `-` (none) or a comma list; `nodec` skips the
-// Decidable instance assertion for that row, `dom=<proto kind>` supplies the
-// descriptor knowledge the protoc plugin would (literal range checking and
-// CEL-width arithmetic for a field of that kind). Lines starting with '#' and
-// blank lines are ignored.
+// expression. Numeric domains are inferred from the Lean scalar, array or
+// map type. Flags are `-` (none) or a comma list. `nodec` skips the Decidable
+// instance assertion, `dom=<proto kind>` supplies an explicit domain, and
+// `field=<path>:<proto kind>` types a message field.
+// Lines starting with '#' and blank lines are ignored.
 package main
 
 import (
@@ -147,7 +147,8 @@ func runBatch(path, namespace, varName, imports string, out io.Writer) error {
 		seen[name] = true
 
 		nodec := false
-		var attrs map[string]celtolean.PathAttr
+		var domain celtolean.PathAttr
+		fields := make(map[string]celtolean.PathAttr)
 		for _, f := range strings.Split(flags, ",") {
 			f = strings.TrimSpace(f)
 			switch {
@@ -155,19 +156,27 @@ func runBatch(path, namespace, varName, imports string, out io.Writer) error {
 			case f == "nodec":
 				nodec = true
 			case strings.HasPrefix(f, "dom="):
-				// Descriptor knowledge the plugin would supply: `this` is a
-				// field of this proto kind, which enables literal range
-				// checking and CEL-width arithmetic.
-				attr, ok := celtolean.PathAttrForKind(strings.TrimPrefix(f, "dom="))
+				var ok bool
+				domain, ok = celtolean.PathAttrForKind(strings.TrimPrefix(f, "dom="))
 				if !ok {
 					return fmt.Errorf("%s:%d: unknown proto kind in flag %q", src, lineNo, f)
 				}
-				attrs = map[string]celtolean.PathAttr{"": attr}
+			case strings.HasPrefix(f, "field="):
+				path, kind, _ := strings.Cut(strings.TrimPrefix(f, "field="), ":")
+				attr, ok := celtolean.PathAttrForKind(kind)
+				if path == "" || !ok {
+					return fmt.Errorf("%s:%d: expected field=<path>:<proto kind>, got %q", src, lineNo, f)
+				}
+				fields[path] = attr
 			default:
 				return fmt.Errorf("%s:%d: unknown flag %q", src, lineNo, f)
 			}
 		}
 
+		attrs := celtolean.PathAttrsForLeanType(leanType, domain)
+		for path, attr := range fields {
+			attrs[path] = attr
+		}
 		res, err := celtolean.Translate(cel, celtolean.Options{Var: varName, PathAttrs: attrs})
 		if err != nil {
 			return fmt.Errorf("%s:%d (%s): %v", src, lineNo, name, err)

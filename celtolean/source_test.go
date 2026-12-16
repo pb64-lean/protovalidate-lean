@@ -1,6 +1,10 @@
 package celtolean
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 func TestMixedNumericOperandFamilies(t *testing.T) {
 	tests := []struct {
@@ -46,5 +50,172 @@ func TestOriginalSourceTree(t *testing.T) {
 				t.Fatalf("source observation = %#v, want original %q, tree %q, depth %d", got.Source, test.source, test.expression, test.depth)
 			}
 		})
+	}
+}
+
+// cmd/sourcecert also elaborates these proofs against the original CEL trees.
+func TestCollectionAndFormatCertificates(t *testing.T) {
+	for _, test := range []struct{ carrier, expression string }{
+		{"Array Int32", "this.filter(x, x > 0).exists(y, y + 1 > 0)"},
+		{"Array UInt32", "[this] == [[1]]"},
+		{"Array Int32", "this in [this]"},
+		{"Std.HashMap UInt32 String", "this[dyn(0)] == 'foo'"},
+		{"Std.HashMap Int32 String", "this[dyn(2147483648u)] == 'foo'"},
+		{"Array UInt32", "this == [1]"},
+		{"Array UInt32", "[this][0][0] == 4294967296u"},
+		{"Array UInt32", "{'xs': this}.xs[0] == 4294967296u"},
+		{"Array UInt32", "(true ? this : [4294967296u])[0] == 0u"},
+		{"Array UInt32", "has({'xs': this}.xs)"},
+		{"Std.HashMap String UInt32", "(true ? this : {'k': 0u})['k'] == 0u"},
+		{"Std.HashMap UInt32 String", "this[4294967296u] == 'foo'"},
+		{"String", "this.isIpPrefix(2+2, !(1/0 == 0))"},
+		{"String", "this.isHostAndPort(!(1/0 == 0))"},
+		{"String", "this.isIp(int(4u))"},
+	} {
+		t.Run(test.expression, func(t *testing.T) {
+			opts := Options{PathAttrs: PathAttrsForLeanType(test.carrier, 0)}
+			translation, err := Translate(test.expression, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert, err := Certify(test.expression, opts, CertificateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cert.Var != translation.Var || cert.Predicate != translation.Lean || cert.Proof == "" ||
+				*cert.Source != *translation.Source {
+				t.Fatal("certificate does not describe the executable translation and original source")
+			}
+		})
+	}
+}
+
+// A literal already has a List certificate. Its Array counterpart must
+// project each container level, including non-numeric element types.
+func TestArrayCertificateProjections(t *testing.T) {
+	for _, tc := range []struct {
+		carrier, expression string
+		projections         int
+		widen               string
+	}{
+		{"Array String", "(true ? this : ['x'])[0] == 'x'", 1, ""},
+		{"Array Bool", "(true ? this : [true])[0] == true", 1, ""},
+		{"Array Sample", "(true ? this : []).size() == 0", 1, ""},
+		{"Array (Array Int32)", "[1] in this", 2, ".toInt64"},
+		{"Array (Array UInt32)", "[1] in this", 2, ".toUInt64"},
+		{"Array (Array String)", "['x'] in this", 2, ""},
+		{"Array (Array Int32)", "this[0] in this", 3, ".toInt64"},
+		{"Array (Array Int32)", "[] in this", 2, ".toInt64"},
+		{"Array (Array Float)", "[1.0] in this", 2, ""},
+		{"Array (Array Float32)", "[1.0] in this", 2, ".toFloat"},
+	} {
+		opts := Options{PathAttrs: PathAttrsForLeanType(tc.carrier, 0)}
+		cert, err := Certify(tc.expression, opts, CertificateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(cert.Proof, "Cel.Source.Compiler.AsList.toList element"); got != tc.projections {
+			t.Errorf("%s on %s: got %d Array projections, want %d", tc.expression, tc.carrier, got, tc.projections)
+		}
+		if tc.widen != "" && (!strings.Contains(cert.Predicate, tc.widen) || !strings.Contains(cert.Proof, tc.widen)) {
+			t.Errorf("%s on %s: missing %s in predicate or certificate", tc.expression, tc.carrier, tc.widen)
+		}
+		if tc.expression == "[] in this" && !strings.Contains(cert.Proof, "(α := List Int64)") {
+			t.Errorf("%s on %s: missing projected type of empty list", tc.expression, tc.carrier)
+		}
+		if tc.expression == "[1.0] in this" && (!strings.Contains(cert.Predicate, "Cel.floatEq") ||
+			!slices.Contains(cert.Requirements, "Cel.Source.Compiler.Floating native")) {
+			t.Errorf("%s on %s: missing IEEE equality or floating capability", tc.expression, tc.carrier)
+		}
+	}
+}
+
+// The membership comparison can use different numeric families. An empty
+// literal gets its type from a sibling first, then from the other operand.
+func TestEmptyMembershipCertificates(t *testing.T) {
+	for _, tc := range []struct{ carrier, expression, annotation string }{
+		{"Array Int32", "this in [[]]", "SequenceCertificate.nil (α := Int64)"},
+		{"Array (Array Int32)", "this in [[[]]]", "SequenceCertificate.nil (α := Int64)"},
+		{"Std.HashMap String Int32", "this in [{}]", "PairSequenceCertificate.nil (α := String) (β := Int64)"},
+		{"Std.HashMap String (Array Int32)", "this in [{'k': []}]", "SequenceCertificate.nil (α := Int64)"},
+		{"Array Int32", "this in [[], [1u]]", "SequenceCertificate.nil (α := UInt64)"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			cert, err := Certify(tc.expression, Options{PathAttrs: PathAttrsForLeanType(tc.carrier, 0)}, CertificateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(cert.Proof, tc.annotation) {
+				t.Errorf("missing empty literal annotation %s", tc.annotation)
+			}
+		})
+	}
+}
+
+// The certificate must widen the projection in its own observation law as
+// well as in the generated predicate. Both theorems are checked by Lean.
+func TestConditionalMapFieldCertificates(t *testing.T) {
+	for _, tc := range []struct {
+		domain              PathAttr
+		literal, projection string
+	}{
+		{PathUInt32, "4294967296u", ".count.toUInt64"},
+		{PathInt32, "4294967296", ".count.toInt64"},
+	} {
+		expr := "(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == " + tc.literal
+		attrs := map[string]PathAttr{"tag": PathString, IndexElem("rows"): PathMessage, IndexElem("rows") + ".count": tc.domain}
+		cert, err := Certify(expr, Options{PathAttrs: attrs}, CertificateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(cert.Predicate, tc.projection) || !strings.Contains(cert.Proof, "observedValue"+tc.projection) {
+			t.Errorf("%s: missing %s in executable predicate or preservation certificate", expr, tc.projection)
+		}
+	}
+}
+
+func TestGuardedMessageFieldCertificate(t *testing.T) {
+	const expr = "(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 4294967296u"
+	attrs := map[string]PathAttr{
+		"tag": PathString, "rows[*]": PathMessage, "rows[*].inner": PathMessage, "rows[*].inner.qty": PathUInt32,
+	}
+	cert, err := Certify(expr, Options{PathAttrs: attrs}, CertificateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cert.Predicate, ".innerD.qty.toUInt64") ||
+		!strings.Contains(cert.Proof, "observedValue.innerD") || !strings.Contains(cert.Proof, ".qty.toUInt64") {
+		t.Errorf("%s: missing message getter or widened field in predicate or certificate", expr)
+	}
+}
+
+func TestGuardedFloatingFieldCertificates(t *testing.T) {
+	for _, tc := range []struct {
+		attr       PathAttr
+		projection string
+	}{
+		{PathDouble, ".innerD.qty"},
+		{PathFloat, ".innerD.qty.toFloat"},
+	} {
+		attrs := map[string]PathAttr{
+			"rows[*]": PathMessage, "rows[*].inner": PathMessage, "rows[*].inner.qty": tc.attr,
+		}
+		for _, test := range []struct {
+			expression, requirements string
+		}{
+			{"int(this.rows[0].inner.qty) == 0", "Cel.Source.Compiler.Floating native"},
+			{"string(this.rows[0].inner.qty) == '0'", "Cel.Source.Compiler.Floating native, Cel.Source.Compiler.FloatingText native"},
+		} {
+			cert, err := Certify(test.expression, Options{PathAttrs: attrs}, CertificateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(cert.Requirements, ", "); got != test.requirements {
+				t.Errorf("%s for %s: requirements = %q, want %q", test.expression, tc.attr.domain().proto, got, test.requirements)
+			}
+			if !strings.Contains(cert.Predicate, tc.projection) || !strings.Contains(cert.Proof, "observedValue"+tc.projection) {
+				t.Errorf("%s: missing %s in predicate or certificate", test.expression, tc.projection)
+			}
+		}
 	}
 }

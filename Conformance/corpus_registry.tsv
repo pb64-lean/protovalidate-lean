@@ -1,6 +1,7 @@
 file	status	coverage	reason
 bool.proto	supported	official standard_rules/bool suite	Generated base/refinement code compiles; the static executor dispatches every Bool message type.
 bytes.proto	deferred	none	The audited slice excludes bytes rule semantics and official cases because they lack an explicit review.
+custom_rules/custom_rules.proto	deferred	none	Custom CEL rules include unsupported free now and intentionally invalid expressions.
 enums.proto	deferred	none	The audited slice excludes enum rule semantics and official cases because they lack an explicit review.
 filename-with-dash.proto	supported	generation only	Generated base/refinement modules compile; this fixture tests stable module naming and has no validation suite.
 groups_editions.proto	deferred	none	The proto3 audited slice excludes Edition group code generation.
@@ -17,6 +18,7 @@ maps.proto	deferred	none	Map key/value rule semantics and official cases require
 messages.proto	deferred	none	Nested message rule semantics and official cases require an explicit review.
 numbers.proto	rejected	none	Generated refinements require unavailable Float equality decisions and invalid scientific literals/coercions for fixed-width integers.
 oneofs.proto	rejected	none	Generated oneof eliminators contain patterns Lean reports as redundant or ill-formed.
+other_package/embed.proto	deferred	none	Cross-package message embedding is outside the supported suite.
 predefined_rules_proto2.proto	deferred	none	The audited slice excludes Proto2 predefined-rule compilation.
 predefined_rules_proto3.proto	deferred	none	No audit covers custom predefined-rule compilation and dispatch.
 predefined_rules_proto_editions.proto	deferred	none	The audited slice excludes Edition predefined-rule compilation.
@@ -25,9 +27,11 @@ required_field_proto2.proto	deferred	none	No audit covers Proto2 required-field 
 required_field_proto3.proto	deferred	none	No audit covers Proto3 required-field semantics.
 required_field_proto_editions.proto	deferred	none	No audit covers Edition required-field semantics.
 strings.proto	deferred	none	String rule semantics and official cases require an explicit review beyond the standalone runtime corpus.
+subdirectory/in_subdirectory.proto	deferred	none	This import-only fixture has no validation cases.
 wkt_any.proto	deferred	none	Any support requires a generated/runtime google.protobuf.Any representation and static type registry.
 wkt_duration.proto	rejected	none	The protobuf runtime lacks wrapper WKT definitions such as google.protobuf.Int32Value required by this fixture.
 wkt_field_mask.proto	deferred	none	The protobuf runtime lacks the FieldMask WKT used by this fixture.
 wkt_nested.proto	deferred	none	The protobuf runtime lacks WKT representations referenced by the nested rules.
 wkt_timestamp.proto	deferred	none	Timestamp generation is supported, but the official rule suite is outside the audited slice.
 wkt_wrappers.proto	deferred	none	The protobuf runtime lacks the scalar wrapper WKT definitions used by this fixture.
+yet_another_package/embed2.proto	deferred	none	Cross-package embedding of identically named messages is outside the supported suite.

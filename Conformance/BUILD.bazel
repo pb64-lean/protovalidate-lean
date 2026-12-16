@@ -26,6 +26,7 @@ lean_binary(
     deps = [
         ":supported_cases_valid",
         "@grpc_lean_protobuf//:protobuf",
+        "@grpc_lean_protobuf//Protobuf/Google:descriptor",
     ],
 )
 

@@ -1,18 +1,23 @@
 diff --git a/proto/protovalidate-testing/buf/validate/conformance/cases/BUILD.bazel b/proto/protovalidate-testing/buf/validate/conformance/cases/BUILD.bazel
 --- a/proto/protovalidate-testing/buf/validate/conformance/cases/BUILD.bazel
 +++ b/proto/protovalidate-testing/buf/validate/conformance/cases/BUILD.bazel
-@@ -16,6 +16,33 @@ load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+@@ -16,6 +16,38 @@ load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
  load("@rules_buf//buf:defs.bzl", "buf_lint_test")
  load("@rules_proto//proto:defs.bzl", "proto_library")
  
 +exports_files(
-+    glob(["*.proto"]),
++    glob(["**/*.proto"]),
 +    visibility = ["//visibility:public"],
 +)
 +
 +filegroup(
 +    name = "lean_all_case_sources",
-+    srcs = glob(["*.proto"]),
++    # glob stops at Bazel package boundaries. Each subpackage must expose
++    # its own sources so new packages cannot escape the registry check.
++    srcs = glob(["**/*.proto"]) + [
++        "//proto/protovalidate-testing/buf/validate/conformance/cases/%s:lean_all_case_sources" % subpkg
++        for subpkg in subpackages(include = ["**"])
++    ],
 +    visibility = ["//visibility:public"],
 +)
 +
@@ -35,6 +40,58 @@ diff --git a/proto/protovalidate-testing/buf/validate/conformance/cases/BUILD.ba
  proto_library(
      name = "buf_validate_conformance_cases_proto",
      srcs = [
+diff --git a/proto/protovalidate-testing/buf/validate/conformance/cases/custom_rules/BUILD.bazel b/proto/protovalidate-testing/buf/validate/conformance/cases/custom_rules/BUILD.bazel
+--- a/proto/protovalidate-testing/buf/validate/conformance/cases/custom_rules/BUILD.bazel
++++ b/proto/protovalidate-testing/buf/validate/conformance/cases/custom_rules/BUILD.bazel
+@@ -19,3 +19,9 @@
++filegroup(
++    name = "lean_all_case_sources",
++    srcs = glob(["**/*.proto"]),
++    visibility = ["//proto/protovalidate-testing/buf/validate/conformance/cases:__pkg__"],
++)
++
+ proto_library(
+     name = "buf_validate_conformance_cases_custom_rules_proto",
+     srcs = ["custom_rules.proto"],
+diff --git a/proto/protovalidate-testing/buf/validate/conformance/cases/other_package/BUILD.bazel b/proto/protovalidate-testing/buf/validate/conformance/cases/other_package/BUILD.bazel
+--- a/proto/protovalidate-testing/buf/validate/conformance/cases/other_package/BUILD.bazel
++++ b/proto/protovalidate-testing/buf/validate/conformance/cases/other_package/BUILD.bazel
+@@ -19,3 +19,9 @@
++filegroup(
++    name = "lean_all_case_sources",
++    srcs = glob(["**/*.proto"]),
++    visibility = ["//proto/protovalidate-testing/buf/validate/conformance/cases:__pkg__"],
++)
++
+ proto_library(
+     name = "buf_validate_conformance_cases_other_package_proto",
+     srcs = ["embed.proto"],
+diff --git a/proto/protovalidate-testing/buf/validate/conformance/cases/subdirectory/BUILD.bazel b/proto/protovalidate-testing/buf/validate/conformance/cases/subdirectory/BUILD.bazel
+--- a/proto/protovalidate-testing/buf/validate/conformance/cases/subdirectory/BUILD.bazel
++++ b/proto/protovalidate-testing/buf/validate/conformance/cases/subdirectory/BUILD.bazel
+@@ -19,3 +19,9 @@
++filegroup(
++    name = "lean_all_case_sources",
++    srcs = glob(["**/*.proto"]),
++    visibility = ["//proto/protovalidate-testing/buf/validate/conformance/cases:__pkg__"],
++)
++
+ proto_library(
+     name = "buf_validate_conformance_cases_subdirectory_proto",
+     srcs = ["in_subdirectory.proto"],
+diff --git a/proto/protovalidate-testing/buf/validate/conformance/cases/yet_another_package/BUILD.bazel b/proto/protovalidate-testing/buf/validate/conformance/cases/yet_another_package/BUILD.bazel
+--- a/proto/protovalidate-testing/buf/validate/conformance/cases/yet_another_package/BUILD.bazel
++++ b/proto/protovalidate-testing/buf/validate/conformance/cases/yet_another_package/BUILD.bazel
+@@ -19,3 +19,9 @@
++filegroup(
++    name = "lean_all_case_sources",
++    srcs = glob(["**/*.proto"]),
++    visibility = ["//proto/protovalidate-testing/buf/validate/conformance/cases:__pkg__"],
++)
++
+ proto_library(
+     name = "buf_validate_conformance_cases_yet_another_package_proto",
+     srcs = ["embed2.proto"],
 diff --git a/tools/internal/gen/buf/validate/BUILD.bazel b/tools/internal/gen/buf/validate/BUILD.bazel
 new file mode 100644
 --- /dev/null

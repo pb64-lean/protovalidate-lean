@@ -8,7 +8,10 @@ import "google/protobuf/timestamp.proto";
 message Item {
   string sku = 1 [(buf.validate.field).cel = {
     id: "sku.format", message: "sku must be 3-32 lowercase chars",
-    expression: "this.size() >= 3 && this.size() <= 32"
+    expression: "this.size() >= 3 && this.size() <= 32 && "
+                "!['A','B','C','D','E','F','G','H','I','J','K','L','M',"
+                "'N','O','P','Q','R','S','T','U','V','W','X','Y','Z']"
+                ".exists(c, this.contains(c))"
   }];
   int32 quantity = 2 [(buf.validate.field).cel = {
     id: "quantity.positive", expression: "this > 0"
@@ -22,7 +25,7 @@ message Item {
 message Order {
   option (buf.validate.message).cel = {
     id: "order.tracking", message: "shipped orders need a tracking number",
-    expression: "this.status == 'SHIPPED' ? has(this.tracking) : true"
+    expression: "this.status == 'SHIPPED' ? has(this.tracking) && this.tracking != '' : true"
   };
   option (buf.validate.message).cel = {
     id: "order.payer_len",

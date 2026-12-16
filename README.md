@@ -10,6 +10,14 @@ Bazel fetches public GitHub archives for `rules_lean`, `grpc-lean` (including
 its protobuf runtime and binary codec modules), `http2-lean`, and `tls13-lean`.
 `MODULE.bazel` pins each archive to a commit and verifies it with SHA-256
 integrity. Lake pins its dependencies by commit using public GitHub URLs.
+
+| Repository | Pinned commit | GitHub archive integrity |
+| --- | --- | --- |
+| `rules_lean` | `1113dfd84f3931edfe359710dc3bd3f4749d6307` | `sha256-QtyGzj4As3n0g/tis/RC1UeEKh9fmNVnYxISRIls9+E=` |
+| `grpc-lean` | `8c036ce1b21e05ef8c5beb115e083e2d1e72a790` | `sha256-U0WEnVQIhfErpsAdKHrO6lb+siKXIy+pOSckmNQfVd0=` |
+| `http2-lean` | `c8d79e622a55e3fdcb30cdd6bff5a264872befb5` | `sha256-KgvEsLDGGIEOum+JQZG9wyAXjka1IuLgeKoEY5yRwQc=` |
+| `tls13-lean` | `a7077f0071de8abedc724d968f60d0c770a4b227` | `sha256-g7EMNbspnznr77/k3XJrqVmmg6bvSht25ezMvBUwCZs=` |
+
 Bazel uses the Lean 4.35.0 toolchain from `@rules_lean//nix:toolchain.nix`.
 The checked-in `lean-toolchain` names the same release for Lake and editors.
 
@@ -146,6 +154,12 @@ Authentication failures preserve the authenticator's status, normally
 `UNAUTHENTICATED`. Methods without the option remain public, while an option
 with no CEL entries is authentication-only.
 
+Every generated RPC checks that `valid_deps` covers constrained imported
+requests and their validated children. This includes public methods and
+inbound streams. The generated stream handler validates each message as it
+is consumed. Comprehension variables are renamed when they would capture
+a reference to the outer request, principal, or another enclosing value.
+
 V1 method policies support unary and server-streaming methods, which have one
 inbound request to authorize. An annotation on a client-streaming or
 bidirectional method is a code-generation error rather than an implicit
@@ -168,10 +182,11 @@ bazel build --output_groups=lean_srcs \
   //proto/pb64/authz/v1:annotations_lean_gen \
   //proto/pb64/authz/v1:principal_lean_gen \
   //proto/pb64/authz/v1:principal_valid_gen
+lake build
 ```
 
-Lake then recompiles `Pb64AuthzGenerated`, `Pb64AuthzValidGenerated`, and
-`Protovalidate` into its own IDE build tree. Re-run the Bazel command after
+Lake builds `Pb64AuthzGenerated`, `Pb64AuthzValidGenerated`, `Protovalidate`,
+and `ProtovalidateSemantics` in its own IDE build tree. Re-run the Bazel command after
 changing the authorization schemas or validation rules.
 
 ### Soundness and completeness theorems
@@ -211,6 +226,7 @@ Additions *and removals* fail. Every generated example in the repo is audited:
 |---|---|
 | `//lean:runtime_assurance` | the generic `Decision` lemmas (`pred_of_toExcept_ok`, `toExcept_isOk`, `decodeThenValidate_sound`), the presence plumbing, `size_mapArray` — plus a scan of the whole `Protovalidate.Cel`/`Runtime` surface the generated propositions are stated over |
 | `//lean:format_laws_assurance` | the `Cel.Format` recognizer laws (see [format assurance](#format-assurance-what-the-battery-does-and-does-not-say)), headed by `ipv4Value?_lt` |
+| `//examples/authz:authorized_service_assurance` | soundness and completeness of the generated policies for `ExampleService` and `SelectionService` |
 | `//examples/shipping:shipping_valid_assurance` | `shipping.v1.Valid.{Order,Item}` source preservation, validator soundness/completeness, decode, and the validated `Order.payer_Type` sum |
 | `//examples/shipping:inventory_valid_assurance` | source preservation across scalar, optional, oneof, nested, repeated, and map examples; `Product`/`Payment` validator and decode laws |
 | `//examples/common:money_valid_assurance` | `common.v1.Valid.Money` — the cross-target embed, audited at its source |
@@ -253,6 +269,14 @@ Lean directly):
   `IGNORE_IF_ZERO_VALUE` becomes a zero-escape disjunct
   (`{ x : String // x.isEmpty ∨ (x.isEmail) }`) with a fast path in validate.
 
+Equal endpoints accept only the shared endpoint if both bounds are inclusive.
+If either bound is strict, the range is empty. Only a lower bound greater
+than the upper bound selects the outside range.
+Range IDs preserve the operators, for example `int32.gte_lt`.
+The `cel_expression` shorthand uses the expression as its rule ID.
+Generation rejects populated predefined rule extensions and unknown rule
+fields anywhere in an annotation, including nested item, key and value rules.
+
 `string.pattern` regexes are gated at codegen time against the runtime
 engine's own grammar (a Go port, plus RE2 validity), then `#guard`-checked at
 Lean compile time — both for acceptance and against a per-pattern battery of
@@ -289,8 +313,8 @@ structure Order where
     x ≥ 0 ∧ (if h : Cel.modOk x 100 then x % 100 = 0 else False) }
   labels : Std.HashMap String String
   payer : Option (shipping.v1.Valid.Order.payer_Type)  -- validated sum: customer_id min_len
-  /-- CEL: `this.status == 'SHIPPED' ? has(this.tracking) : true` (order.tracking) -/
-  order_tracking : status = "SHIPPED" → tracking.isSome
+  /-- `this.status == 'SHIPPED' ? has(this.tracking) && this.tracking != '' : true` (order.tracking) -/
+  order_tracking : status = "SHIPPED" → tracking.isSome ∧ (tracking.getD "") ≠ ""
 ```
 
 Note the composition rules visible above: message fields recursively use the
@@ -330,14 +354,18 @@ first-class protobuf library support.
 The standalone CLI takes a CEL expression and an optional binder name. Its
 output relies on Lean to elaborate expressions against the types in scope.
 The protoc plugin also supplies descriptor-derived field and presence views
-and numeric types, so it can check widths, project enum numbers, and resolve
-map keys during generation.
+and scalar types. It recognizes bare Boolean predicates such as `this.enabled`
+and `!this.disabled`, checks numeric widths, projects enum numbers, and
+resolves map keys during generation.
 
 - Integer literals can stay polymorphic (`this >= 1` → `x ≥ 1`).
 - CEL functions map to dot notation resolved by the receiver's type
   (`size()` → `.size`, `startsWith` → `.startsWith`).
 - Lean reports type errors for expressions that reach elaboration with
   unresolved names or incompatible operand types.
+- Unary `!` requires a known Boolean. Unary `-` requires a signed integer or
+  floating-point value. In batch mode, `field=enabled:bool` supplies the
+  type for `!this.enabled` when no protobuf descriptor is available.
 
 The code generator wraps the translated proposition in `{ x : T // … }`.
 
@@ -352,8 +380,8 @@ The code generator wraps the translated proposition in `{ x : T // … }`.
 | `e in c` | `Cel.containsBy (fun a b => a == b) e (Cel.toList c)` | `Cel.toList` supplies sequence elements or map keys. The comparator adapts to known numeric and enum types. |
 | `+ - * / %` | `+ - * / %` | `+` on strings/bytes/lists via `Add` shims; int/uint ops carry `Cel.addOk`-style overflow guards (see below) |
 | `c ? p : true` | `c → p` | For total operands, `c ? p : false` also becomes `c ∧ p` and `c ? true : p` becomes `c ∨ p`. |
-| `c ? a : b` | `if c then a else b` | Fallible Boolean branches preserve definedness for the selected branch |
-| `'lit'`, `b'lit'`, `123`, `1.5`, `null` | `"lit"`, `ByteArray.mk #[0x6c, 0x69, 0x74]`, `123`, `Float.ofBits 0x3ff8000000000000`, `none` | Descriptor-known protobuf message comparisons with `null` fold to `False` for `==` or `True` for `!=`, with any access guards retained |
+| `c ? a : b` | `if c then a else b` | Only the selected branch contributes errors. Translation rejects unresolved or incompatible branch types, including nested collection elements and map keys, even through `dyn`. |
+| `'lit'`, `b'lit'`, `123`, `1.5`, `null` | `"lit"`, `ByteArray.mk #[0x6c, 0x69, 0x74]`, `123`, `Float.ofBits 0x3ff8000000000000`, `none` | A null test checks the selected branch and retains its lookup guards. An unset protobuf message field yields its default instance. Use `has(this.child)` to test presence. |
 | `[1, 2]` / `{'k': v}` | `#[1, 2]` / `Std.HashMap.ofList [("k", v)]` | repeated fields are `Array` |
 | `this` / `this.f` / `l[i]` | binder / `x.f` / guarded `(l[i]?).get h` | binder auto-renamed on collision; indexing guarded by `isSome` (CEL errors out of range) |
 | `size(e)`, `e.size()` | `e.size` | Guarded by `e.size < 9223372036854775808`. String size counts Unicode code points. |
@@ -370,7 +398,7 @@ The code generator wraps the translated proposition in `{ x : T // … }`.
 | `int() uint() double() bool()` | `Cel.toInt` / `Cel.toUInt` / `Cel.toDouble` / `Cel.toBool` | `int`, `uint`, and `bool` add definedness guards |
 | `string(e)` / `bytes(e)` / `dyn(e)` | `Cel.toString e` / `e.toUTF8` / `e` | `Cel.toStringOk e` guards string conversion, including UTF-8 validation for bytes |
 | `timestamp(e)` / `duration(e)` | `Cel.Timestamp.mk s n` / `Cel.Duration.mk s n` for literals | Runtime parsing uses `Cel.timestamp` / `Cel.duration` with definedness guards |
-| `now` | `Cel.now` | Emits a warning about evaluation time |
+| Free `now` | Code generation error | Validators have no evaluation timestamp |
 
 Emitted propositions are **`Decidable`** end to end (asserted by the test
 corpus), so runtime validation can construct subtype values by deciding the
@@ -382,8 +410,15 @@ An erroring CEL rule is **not satisfied**. Generated predicates enforce the
 definedness checks listed below. Boolean composition retains separate true
 and false predicates so errors can be absorbed by a deciding operand without
 becoming false values under negation. Source certificates relate emitted
-predicates to evaluation of the original CEL syntax.
+predicates to evaluation of the original CEL syntax. List and map literals
+require defined elements, keys and values. A `map` comprehension requires a
+defined result for every selected element, even if only the size is read.
 
+- **Null comparisons** translate the whole operand before simplifying the
+  result. A fallible operand must produce a value, even if that value is
+  always non-null. Boolean ordering and equality require both operands to
+  evaluate successfully. A literal `null` arm is allowed in a conditional
+  tested directly for null.
 - **Integer division/modulo** carry `Cel.divOk`/`modOk` guards rejecting zero
   divisors and signed-minimum/minus-one overflow. In the admitted range the
   fixed-width operations truncate toward zero, matching CEL.
@@ -411,13 +446,14 @@ predicates to evaluation of the original CEL syntax.
   operand's own Lean type, where `Int32`/`UInt32` operands demand the 32-bit
   range — conservatively stricter than CEL, sound but not exact.
   Size arithmetic checks that the size fits in signed 64 bits and then uses
-  `Int64`, including negative differences. Constant arithmetic
-  folds and range-checks at generation time. Timestamp and duration
-  arithmetic check the CEL range; concatenation is unguarded.
+  `Int64`, including negative differences. Arithmetic on literals and
+  numeric conditional branches retain the CEL domain (`Int64`, `UInt64`
+  or `Float`). The generator checks constant integer overflow. Timestamp
+  and duration arithmetic check the CEL range. Concatenation is unguarded.
 - **Descriptor-aware numerics**: Lean silently wraps an out-of-range literal
   (`(3000000000 : Int32)` elaborates to `-1294967296`), so the plugin
-  range-checks every numeric literal against the domain of the proto value it
-  meets and **rejects the rule at generation time** with a source-located
+  range-checks literals inferred at the field's width and **rejects the rule
+  at generation time** for an out-of-range literal with a source-located
   error naming the field's Lean type and bounds. This covers `this` in a
   scalar field rule, `this`-rooted select paths in message rules (including
   map-selection leaves and enum ints, which CEL compares as `int32`), and
@@ -431,15 +467,23 @@ predicates to evaluation of the original CEL syntax.
   the value a comprehension binds (`this.all(v, …)` — a repeated field's
   elements, a map's keys) and the value indexing yields (`this.items[0]` — an
   element, a map's value) carry the same descriptor typing a named field does.
+  Numeric list literals retain CEL's `Int64`, `UInt64`, or `Float` element type.
+  Conditionals and collection literals retain the descriptor paths of every
+  alternative. Equality and membership widen numeric elements recursively
+  through lists and maps, so `[[4294967296u]]` cannot match `[this]` when
+  `this` is a repeated uint32 field containing just zero.
   Paths compose through binders, so `this.all(o, o.lots.all(n, n > 3e9))` is
   range-checked at the innermost element's type. Only free identifiers lack
   descriptor typing.
 - **Indexing**: CEL errors on an out-of-range index or missing map key, so
   `l[i]` / `m['k']` translate to `(l[i]?).get h` under a pending
-  `(l[i]?).isSome` guard. Guards discharge separately for successful true and
-  successful false evaluation. Negation swaps those predicates. Boolean
-  equality requires two successful values, and conditionals evaluate only the
-  selected branch. Index proofs inside `exists_one`/`map`/`filter` bodies
+  `(l[i]?).isSome` guard. Dynamic integer map keys can cross signedness
+  when the value fits the protobuf key type. Negative keys on unsigned maps
+  and keys outside the stored width take the same error path as missing keys.
+  Separate guards track successful true and false evaluation. Negation swaps
+  those predicates. Boolean equality requires two successful values, and
+  conditionals evaluate only the selected branch. Index proofs inside
+  `exists_one`/`map`/`filter` bodies
   produce source-located generation errors.
 - **Enums work as ints**: the plugin resolves every `this` path against the
   descriptors, so enum-typed values (field rules, message-rule leaves,
@@ -450,8 +494,8 @@ predicates to evaluation of the original CEL syntax.
 - **Map selection** becomes guarded key indexing, as in
   `this.labels.priority`. A missing key is a CEL error.
   `has(this.labels.priority)` checks for key presence at any path depth.
-- The CLI reports warnings for `now` and free identifiers on stderr or in
-  the JSON `warnings` field.
+- The CLI rejects free `now` and reports other free identifiers on stderr
+  or in the JSON `warnings` field.
 - **`float` fields are compared at double precision**, as CEL does. A proto
   `float` is Lean `Float32`, but CEL converts it to a double before any numeric
   operation, so a typed `float` value is emitted as `x.toFloat` wherever it
@@ -486,10 +530,16 @@ The checked operation bridges cover:
 - timestamp/duration parsing and ordering, with an explicit observation of
   `now`.
 
-Map construction carries an entry-permutation witness. Lookup, membership,
-size, and quantified predicates use proved order-independent observations.
+The list proofs project arrays to lists recursively, including both sides of
+membership tests. They cover nested strings, booleans, bytes, and numbers,
+including comparisons between signed and unsigned elements. Map construction carries
+an entry-permutation witness. Lookup, membership, size, and quantified
+predicates use proved order-independent observations.
 Ordered map-to-sequence transformations are outside this fragment.
-Whole-container/message equality, sequence concatenation, and timestamp or
+Authorization predicates can test a conditional message against `null`.
+Source certificates reject conditionals that mix a null literal and a
+non-null branch because they require a single reflected value type.
+Whole-map and message equality, sequence concatenation, and timestamp or
 duration arithmetic and formatting also lack compiler bridges. A missing
 bridge fails generation or Lean certificate elaboration; it does not produce
 a preservation theorem.
@@ -507,7 +557,9 @@ schema correspondence applies to the native observations in the theorem;
 it does not supply a global well-formedness assumption for WKT values.
 
 `//cmd/sourcecert:certificates_assurance` checks arbitrary-input certificates
-and audits their dependencies and selected exact statements. Compiled
+and audits their dependencies and selected exact statements. These include
+signed subtraction, conditional literals wider than 32 bits, and error
+propagation in list and map literals and `map` comprehensions. Compiled
 differential cases in `//Test:semantic_corpus_test` separately exercise the
 emitted runtime predicates against CEL-Go.
 
@@ -583,8 +635,8 @@ correctness.
   not decidable — use `==`/ordering in rules). Standard rules
   `timestamp.const/lt/lte/gt/gte` and
   `duration.const/lt/lte/gt/gte/in/not_in` lower like the numeric families;
-  `lt_now`/`gt_now`/`within` are rejected because `Cel.now` is opaque;
-  evaluation-time constraints are outside the refinement.
+  `lt_now`/`gt_now`/`within` and free CEL `now` are rejected because
+  generated validators receive no evaluation timestamp.
 - The regex engine rejects unsupported RE2 constructs (`(?i)` flags, `\b`,
   named classes) at parse time — such patterns would match nothing at
   runtime, which would be unsound under negation. See
@@ -654,7 +706,10 @@ is worth being exact about their reach.
 Go harness, fetched hermetically through Bazel, against a pure-Lean executor.
 The executor decodes the harness envelope, dispatches a closed registry of
 `Any.type_url` values to generated Lean decoders/validators, and emits the
-official violation structure. The executable supported slice consists of all
+official violation structure. The executor uses the actual violation’s field
+path and rule ID to look up field names, numbers and types in the harness
+`FileDescriptorSet`. Unresolved paths produce an error.
+The executable supported slice consists of all
 six cases in `standard_rules/bool`, compared with both
 `--strict_error` and `--strict_message`; the expected-failure file is empty.
 The upstream bool vectors exercise exact result classification, violation
@@ -668,7 +723,8 @@ corpus bump that renames or empties the suite fails instead of passing
 vacuously.
 
 `//Conformance:registry_freshness_test` separately classifies every one of the
-32 `.proto` files in the pinned official case corpus. It fails if upstream's
+36 `.proto` files in the pinned official case corpus. It compares relative
+paths across the main package and all four subpackages. It fails if upstream's
 inventory changes, if the compiling source target is silently narrowed, or if
 a case lacks a status/reason. The compiling set consists of `bool.proto` and
 the generation-only `filename-with-dash.proto`.
@@ -736,8 +792,9 @@ lean/Protovalidate/   Lean runtime (modules Protovalidate.Cel, .Runtime) plus
 protovalidate/        Starlark API: lean_protovalidate_library (defs.bzl)
 Test/                 corpus TSV + genrule compiling every translation with
                       Decidable assertions (build_test) + stand-in msg types.
-                      A row's flags may carry `dom=<proto kind>` to supply the
-                      descriptor typing the plugin would derive.
+                      The driver infers numeric domains from Lean scalars,
+                      arrays, lists, and maps. Use `dom=<proto kind>` to
+                      specify a domain explicitly.
                       format_corpus.tsv holds protovalidate's conformance
                       expectations for the string formats (see format
                       assurance above).
@@ -764,8 +821,9 @@ bazel test //...     # Go golden tests, corpus compile test, e2e runtime test
   recorded in `Conformance/corpus_registry.tsv`.
 - Predefined user-extension rules, the `(?i)` and `\b` regex constructs, and
   evaluation-time-dependent standard rules such as `timestamp.lt_now`,
-  `timestamp.gt_now`, and `within` are unsupported. CEL `now` has an explicit
-  clock observation in source certificates; emitted predicates use `Cel.now`.
+  `timestamp.gt_now`, and `within` are unsupported. Only standalone source
+  certificates can use free `now`, with an explicit timestamp and a proof
+  that it matches the observed clock.
 - Free identifiers carry no descriptor type, so their literals are
   unchecked and their 32-bit guards use the operand's Lean domain.
 - CEL translation rejects index proofs inside `exists_one`/`map`/`filter`

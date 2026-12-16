@@ -236,6 +236,99 @@ structure ObservedMap (α β : Type) [BEq α] [Hashable α] where
 instance [BEq α] [Hashable α] [Reflect α] [Reflect β] : Reflect (ObservedMap α β) where
   reflect value := .map (value.observation.entries.map fun entry => (reflect entry.1, reflect entry.2))
 
+/-- The empty literal carries the expected key and value types. Its reflection
+has no entries, so comparison needs no equality law for the values. -/
+inductive EmptyMap (α β : Type) where
+  | empty
+
+instance : Reflect (EmptyMap α β) where
+  reflect _ := .map []
+
+instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
+    [Reflect α] [Reflect β] : MembershipEquality native (ObservedMap α β) (EmptyMap α β) where
+  compare m _ := m.value.size == 0
+  correct m _ := by
+    rw [← m.observation.length]
+    simp only [reflect, Reflect.reflect, Primitives.equal, Primitives.depth]
+    cases m.observation.entries
+    · simp [Primitives.equalAt, Primitives.comparisonNumbers?, Primitives.numericValue?, pure, Except.pure]
+    · rfl
+
+@[simp] theorem mapEqBy_empty [BEq α] [Hashable α] [LawfulBEq α]
+    (eq : β → β → Bool) (m : Std.HashMap α β) :
+    Cel.mapEqBy eq m ∅ = (m.size == 0) := by
+  simp [Cel.mapEqBy, Std.HashMap.all_eq_true_iff_forall_mem_getElem,
+    ← Std.HashMap.isEmpty_iff_forall_not_mem, Std.HashMap.isEmpty_eq_size_eq_zero]
+
+/-- Native maps and literals differ only in the order of their source entries.
+Use a common observation when a collection or conditional joins both carriers. -/
+class AsObservedMap (ρ : Type) (α β : outParam Type) [BEq α] [Hashable α]
+    [Reflect ρ] [Reflect α] [Reflect β] where
+  observe : ρ → ObservedMap α β
+  correct : ∀ value, reflect (observe value) = reflect value
+
+instance [BEq α] [Hashable α] [Reflect α] [Reflect β] :
+    AsObservedMap (Std.HashMap α β) α β where
+  observe value := ⟨value, .direct value⟩
+  correct _ := rfl
+
+instance [BEq α] [Hashable α] [Reflect α] [Reflect β] :
+    AsObservedMap (ObservedMap α β) α β where
+  observe := id
+  correct _ := rfl
+
+def asObservedMap [BEq α] [Hashable α] [Reflect ρ] [Reflect α] [Reflect β]
+    [AsObservedMap ρ α β] (receiver : ValueCertificate native environment fuel source ρ) :
+    ValueCertificate native environment fuel source (ObservedMap α β) :=
+  receiver.map AsObservedMap.observe AsObservedMap.correct
+
+/-- A width projection preserves source order even when the underlying hash
+map traverses the newly allocated buckets in a different order. -/
+def ObservedMap.map [BEq α] [Hashable α] (m : ObservedMap α β) (f : α → β → γ) :
+    ObservedMap α γ where
+  value := m.value.map f
+  observation := {
+    entries := m.observation.entries.map fun p => (p.1, f p.1 p.2)
+    permutation := (m.observation.permutation.map _).trans Std.HashMap.toList_map.symm
+  }
+
+/-- Widened protobuf keys remain distinct. Rebuilding the native hash map
+therefore preserves all of the original source entries. -/
+theorem perm_ofList_of_distinct [BEq α] [Hashable α] [LawfulBEq α]
+    (entries : List (α × β)) (distinct : entries.Pairwise (fun a b => (a.1 == b.1) = false)) :
+    entries.Perm (Std.HashMap.ofList entries).toList := by
+  have nodup {xs : List (α × β)} (h : xs.Pairwise (fun a b => (a.1 == b.1) = false)) :
+      xs.Nodup := h.imp (fun h eq => by subst eq; simp at h)
+  apply (List.perm_ext_iff_of_nodup (nodup distinct) (nodup Std.HashMap.distinct_keys_toList)).mpr
+  rintro ⟨key, value⟩
+  rw [Std.HashMap.mem_toList_iff_getElem?_eq_some]
+  constructor
+  · exact Std.HashMap.getElem?_ofList_of_mem (by simp) distinct
+  · intro found
+    have member : key ∈ Std.HashMap.ofList entries :=
+      Std.HashMap.mem_iff_isSome_getElem?.mpr (by simp [found])
+    simp only [Std.HashMap.mem_ofList, List.contains_iff_mem, List.mem_map] at member
+    obtain ⟨⟨_, contents⟩, mem, rfl⟩ := member
+    rw [Std.HashMap.getElem?_ofList_of_mem (by simp) distinct mem] at found
+    cases found
+    exact mem
+
+def ObservedMap.rekey [BEq α] [Hashable α] [LawfulBEq α]
+    [BEq γ] [Hashable γ] [LawfulBEq γ] (m : ObservedMap α β)
+    (key : α → γ) (contents : β → δ) (injective : Function.Injective key) :
+    ObservedMap γ δ where
+  value := Std.HashMap.ofList (m.value.toList.map fun p => (key p.1, contents p.2))
+  observation := {
+    entries := m.observation.entries.map fun p => (key p.1, contents p.2)
+    permutation := by
+      apply (m.observation.permutation.map _).trans
+      apply perm_ofList_of_distinct
+      rw [List.pairwise_map]
+      apply Std.HashMap.distinct_keys_toList.imp
+      intro a b different
+      simpa [injective.eq_iff] using different
+  }
+
 instance [BEq α] [Hashable α] [Reflect α] [Reflect β] : Elements (ObservedMap α β) α where
   values value := value.observation.entries.map Prod.fst
   correct value := by simp [Source.elements, reflect, Reflect.reflect, List.map_map]
@@ -249,6 +342,17 @@ instance [BEq α] [Hashable α] [Reflect α] [Reflect β] : Elements (ObservedMa
 def ObservedMap.ofList [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
     (entries : List (α × β)) : ObservedMap α β :=
   ⟨Std.HashMap.ofList entries, MapObservation.ofList entries⟩
+
+def emptyMap [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α] [Reflect α] [Reflect β]
+    (item : ValueCertificate native environment fuel source (ObservedMap α β))
+    (empty : item.value = some (.ofList [])) :
+    ValueCertificate native environment fuel source (EmptyMap α β) where
+  value := some .empty
+  correct := by
+    rw [item.correct.observed empty]
+    simpa [reflect, Reflect.reflect, ObservedMap.ofList, MapObservation.ofList,
+      MapObservation.insertMany, MapObservation.direct] using
+      RepresentsValue.some (EmptyMap.empty : EmptyMap α β)
 
 @[simp] theorem ObservedMap.ofList_value [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
     (entries : List (α × β)) : (ObservedMap.ofList entries).value = Std.HashMap.ofList entries := rfl
@@ -287,6 +391,20 @@ instance (native : Primitives.Native) [BEq α] [Hashable α] [LawfulBEq α]
   run receiver key := receiver.value[key]?
   correct receiver key := receiver.observation.index_represents native key
 
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (ObservedMap UInt64 β) Int64 β where
+  run receiver key := if Cel.toUIntOk key then receiver.value[Cel.toUInt key]? else none
+  correct receiver key :=
+    converted_map_index native receiver.observation.entries key (Cel.toUIntOk key) (Cel.toUInt key)
+      (signed_key_unsigned native key) (Index.correct (native := native) receiver (Cel.toUInt key))
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (ObservedMap Int64 β) UInt64 β where
+  run receiver key := if Cel.toIntOk key then receiver.value[Cel.toInt key]? else none
+  correct receiver key :=
+    converted_map_index native receiver.observation.entries key (Cel.toIntOk key) (Cel.toInt key)
+      (unsigned_key_signed native key) (Index.correct (native := native) receiver (Cel.toInt key))
+
 instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
     [Reflect α] [Reflect β] : Unary native .size (ObservedMap α β) Int64 where
   run receiver := if receiver.value.size < 9223372036854775808 then
@@ -310,6 +428,50 @@ instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [Lawf
     simpa only [apply_ite, Option.map_some, Option.map_none] using
       Primitives.signedResult_represents (if receiver.size < 9223372036854775808 then
         some (Int64.ofNat receiver.size) else none) .overflow
+
+def mapSelect [Reflect α] [Reflect ρ] [AsObservedMap ρ String α]
+    (receiver : ValueCertificate native environment fuel receiverSource ρ)
+    (name : String) :
+    ValueCertificate native environment (fuel + 1) (.select receiverSource name false) α where
+  value := (asObservedMap receiver).value.bind fun value => value.value[name]?
+  correct := (asObservedMap receiver).correct.bind _ _ fun value =>
+    value.observation.index_represents native name
+
+theorem MapObservation.has_represents (native : Primitives.Native) {α : Type} [Reflect α]
+    {value : Std.HashMap String α} (observation : MapObservation value) (name : String) :
+    RepresentsValue (some (value[name]?).isSome) (Source.select native
+      (.map (observation.entries.map fun entry => (reflect entry.1, reflect entry.2))) name true) := by
+  have observed := observation.membership_represents native name
+  have anyMap {α β : Type} (values : List α) (f : α → β) (p : β → Except Fault Bool) :
+      (values.map f).anyM p = values.anyM (fun value => p (f value)) := by
+    induction values with
+    | nil => simp
+    | cons head tail ih => simp only [List.map_cons, List.anyM_cons, ih]
+  have same : (value[name]?).isSome =
+      (value.toList.map Prod.fst).any (MembershipEquality.compare (native := native) name) := by
+    rw [← hashMap_find_value]
+    simp only [MembershipEquality.compare, ElementEquality.compare, Option.isSome_map,
+      List.isSome_find?, List.any_map]
+    congr 1
+    funext entry
+    exact BEq.comm
+  rw [same]
+  simpa [Source.membership, Source.select, Source.elements, reflect, Reflect.reflect,
+    List.map_map, anyMap, bind, Except.bind] using observed
+
+theorem hashMap_has_represents (native : Primitives.Native) {α : Type} [Reflect α]
+    (value : Std.HashMap String α) (name : String) :
+    RepresentsValue (some (value[name]?).isSome) (Source.select native (reflect value) name true) :=
+  (MapObservation.direct value).has_represents native name
+
+def mapHas [Reflect α] [Reflect ρ] [AsObservedMap ρ String α]
+    (receiver : ValueCertificate native environment fuel receiverSource ρ)
+    (name : String) :
+    ValueCertificate native environment (fuel + 1)
+      (.call "has" none [.select receiverSource name false]) Bool where
+  value := (asObservedMap receiver).value.bind fun value => some (value.value[name]?).isSome
+  correct := (asObservedMap receiver).correct.bind _ _ fun value =>
+    value.observation.has_represents native name
 
 def observedMapMembership [BEq α] [Hashable α] [Reflect α] [Reflect β] [Reflect γ]
     [MembershipEquality native γ α]

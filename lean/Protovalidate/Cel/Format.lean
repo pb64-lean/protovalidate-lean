@@ -94,14 +94,17 @@ def ipv6Value? (s : String) : Option Nat := do
     let gs ← ipv6Groups? only
     if gs.length == 8 then some (joined gs) else none
   | [l, r] => do
+    -- Compression inserts at least one group after the left piece.
+    -- An embedded IPv4 address must occupy the final two groups.
+    guard (!l.contains '.')
     let ls ← ipv6Groups? l
     let rs ← ipv6Groups? r
     if ls.length + rs.length ≥ 8 then none
     else some (joined ls * 2 ^ (16 * (8 - ls.length)) + joined rs)
   | _ => none
 
-/-- IPv6 in RFC 4291 text form, *without* a zone identifier. This is the form
-an address prefix and a URI IP-literal admit. -/
+/-- IPv6 in RFC 4291 text form, without a zone identifier, as required for
+address prefixes and URI IP-literals. -/
 def isIpv6Addr (s : String) : Bool := (ipv6Value? s).isSome
 
 /-- Strip an optional RFC 4007 zone identifier (`fe80::1%en0`). protovalidate

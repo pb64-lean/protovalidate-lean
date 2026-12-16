@@ -1,6 +1,7 @@
 module
 
 public import Protobuf.WellKnown
+public import Protovalidate.Cel.Decimal
 
 /-!
 Timestamps and durations for CEL propositions.
@@ -196,6 +197,37 @@ def durationUnitNanos (cs : List Char) : Option (Nat × List Char) :=
   | 'h' :: rest => some (3600000000000, rest)
   | _ => none
 
+/-- Round a positive normal ratio to the nearest binary64 value, ties to even.
+Keep the arithmetic kernel-reducible for `durationLiteral` certificates. -/
+def durationRound (n d : Nat) : Decimal.Ratio :=
+  let estimate := (n.log2 : Int) - d.log2
+  let exponent := if Decimal.less ⟨n, d⟩ (Decimal.binaryRatio 1 estimate)
+    then estimate - 1 else estimate
+  let step := Decimal.binaryRatio 1 (exponent - 52)
+  let mantissa := Decimal.roundedCoefficient ⟨n * step.denominator, d * step.numerator⟩ 0
+  ⟨mantissa * step.numerator, step.denominator⟩
+
+def durationRoundInt (n : Nat) : Nat :=
+  -- Above 2^53 the binary64 step is integral, so the denominator is one.
+  if n ≤ 2 ^ 53 then n else (durationRound n 1).numerator
+
+/-- Go's `leadingFraction` stops increasing both the value and scale at the
+first digit that would exceed 2^63. Round each scale multiplication, then
+evaluate `float64(f) * (float64(unit) / scale)` in that order. -/
+def durationFractionNanos (digits : List Char) (unit : Nat) : Nat :=
+  let rec read : List Char → Nat → Nat → Nat × Nat
+    | [], f, scale => (f, scale)
+    | c :: rest, f, scale =>
+      let next := f * 10 + (c.toNat - 48)
+      if next > 2 ^ 63 then (f, scale)
+      else read rest next (durationRoundInt (scale * 10))
+  -- At 32 accumulated digits even 2^63 * 3600000000000 / 10^32 is below 1 ns.
+  let (f, scale) := read (digits.take 32) 0 1
+  if f == 0 then 0 else
+  let factor := durationRound unit scale
+  let product := durationRound (durationRoundInt f * factor.numerator) factor.denominator
+  product.numerator / product.denominator
+
 end Time.Internal
 
 open Time.Internal in
@@ -251,7 +283,9 @@ def Duration.parse? (s : String) : Option Duration := do
     | fuel + 1 =>
       if cs.isEmpty then some acc else
       let ds := cs.takeWhile Char.isDigit
-      let whole := ds.foldl (fun a c => a * 10 + (c.toNat - 48)) 0
+      let whole ← ds.foldlM (fun a c =>
+        let next := a * 10 + (c.toNat - 48)
+        if next > 2 ^ 63 then none else some next) 0
       let cs := cs.drop ds.length
       let (fracDigits, cs) := match cs with
         | '.' :: rest =>
@@ -260,9 +294,11 @@ def Duration.parse? (s : String) : Option Duration := do
         | _ => ([], cs)
       if ds.isEmpty && fracDigits.isEmpty then none else
       let (unit, cs) ← durationUnitNanos cs
-      let fracValue := fracDigits.foldl (fun a c => a * 10 + (c.toNat - 48)) 0
-      let fracNanos := fracValue * unit / 10 ^ fracDigits.length
-      segments cs (acc + whole * unit + fracNanos) fuel
+      let value := whole * unit + durationFractionNanos fracDigits unit
+      if value > 2 ^ 63 then none else
+      -- ParseDuration adds segments in uint64 before checking the magnitude.
+      let sum := (acc + value) % 2 ^ 64
+      if sum > 2 ^ 63 then none else segments cs sum fuel
   let total ← segments cs 0 (cs.length + 1)
   let n : Int := if neg then -(Int.ofNat total) else Int.ofNat total
   if google.protobuf.Duration.inRange n then
@@ -273,10 +309,5 @@ def Duration.parse? (s : String) : Option Duration := do
 def duration (s : String) : Duration := (Duration.parse? s).getD default
 
 def durationOk (s : String) : Bool := (Duration.parse? s).isSome
-
-/-- protovalidate's `now` variable. A refinement mentioning `now` is
-evaluation-time dependent; the codegen layer decides whether such constraints
-belong in the subtype at all. -/
-opaque now : Timestamp
 
 end Cel

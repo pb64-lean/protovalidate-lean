@@ -39,13 +39,28 @@ tail -n +2 "$registry_file" | cut -f1 | LC_ALL=C sort >"$tmp_dir/registered"
 : >"$tmp_dir/upstream"
 for location_group in "$@"; do
   for source in $location_group; do
-    basename "$source" >>"$tmp_dir/upstream"
+    # Keep package prefixes. Identical filenames in different packages
+    # represent different cases, and moving a file must change the registry.
+    relative=${source#*buf/validate/conformance/cases/}
+    if [[ "$relative" == "$source" ]]; then
+      echo "unexpected case source path: $source" >&2
+      exit 1
+    fi
+    printf '%s\n' "$relative" >>"$tmp_dir/upstream"
   done
 done
-LC_ALL=C sort -u "$tmp_dir/upstream" -o "$tmp_dir/upstream"
+LC_ALL=C sort "$tmp_dir/upstream" -o "$tmp_dir/upstream"
 
 if ! diff -u "$tmp_dir/upstream" "$tmp_dir/registered"; then
   echo "the v1.2.2 official case corpus changed without a registry classification" >&2
+  exit 1
+fi
+
+# A top-level-only glob and a matching truncated registry used to pass
+# together. Check the pinned release's independent file count as well.
+count=$(wc -l <"$tmp_dir/upstream")
+if [[ "$count" -ne 36 ]]; then
+  echo "expected 36 v1.2.2 case sources, found $count" >&2
   exit 1
 fi
 
@@ -74,3 +89,5 @@ if ! diff -u "$tmp_dir/registered_supported" "$tmp_dir/patched_supported"; then
   echo "the compiling source target and supported registry have silently diverged" >&2
   exit 1
 fi
+
+echo "Verified all $count v1.2.2 case sources against the registry."

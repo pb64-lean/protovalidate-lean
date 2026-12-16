@@ -16,6 +16,8 @@ import (
 	validatepb "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -38,7 +40,7 @@ type loweredRule struct {
 	idents map[string]bool
 	// pathAttrs carries proto-descriptor knowledge (enum integer views, map
 	// selection) for the rule's `this` paths; see pathattrs.go.
-	pathAttrs map[string]celtolean.PathAttr
+	pathAttrs pathTypes
 }
 
 // fieldRuleSet is everything protovalidate says about one field.
@@ -62,7 +64,7 @@ func (s fieldRuleSet) empty() bool { return len(s.rules) == 0 && !s.required }
 // render evaluates a lowered rule against a subject expression.
 func (fg *fileGen) renderRule(r loweredRule, subject string) (string, int, error) {
 	if r.cel != "" {
-		res, err := fg.translate(r.cel, celtolean.Options{Var: subject, PathAttrs: r.pathAttrs})
+		res, err := fg.translate(r.cel, r.pathAttrs.options(celtolean.Options{Var: subject, FixedVar: true}))
 		if err != nil {
 			return "", 0, fmt.Errorf("rule %q: %w", r.id, err)
 		}
@@ -100,6 +102,25 @@ func mustCelRules(out *[]loweredRule, errp *error, id, message, cel string) {
 	*out = append(*out, r)
 }
 
+// Custom predefined rules can arrive either as resolved extensions or as
+// unknown wire fields. Check the entire annotation, including item, key,
+// value and CEL rules, before selecting any supported fields from it.
+func checkRuleFields(rules protoreflect.Message) error {
+	if !rules.IsValid() {
+		return nil
+	}
+	return (protorange.Options{Stable: true}).Range(rules, func(v protopath.Values) error {
+		step := v.Path.Index(-1)
+		if step.Kind() == protopath.UnknownAccessStep {
+			return fmt.Errorf("unknown rule fields at %s", v.Path[:len(v.Path)-1])
+		}
+		if field := step.FieldDescriptor(); field != nil && field.IsExtension() {
+			return fmt.Errorf("unsupported predefined rule extension at %s", v.Path)
+		}
+		return nil
+	}, nil)
+}
+
 // lowerFieldRules combines standard rules (protovalidate order) and custom
 // CEL rules for one field.
 func lowerFieldRules(fd *protogen.Field) (fieldRuleSet, error) {
@@ -112,7 +133,7 @@ func lowerFieldRules(fd *protogen.Field) (fieldRuleSet, error) {
 		return fieldRuleSet{}, nil
 	}
 	if fr.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
-		return fieldRuleSet{ignoreAlways: true}, nil
+		return fieldRuleSet{ignoreAlways: true}, checkRuleFields(fr.ProtoReflect())
 	}
 	if fr.GetIgnore() != validatepb.Ignore_IGNORE_UNSPECIFIED && fr.GetIgnore() != validatepb.Ignore_IGNORE_IF_ZERO_VALUE {
 		return fieldRuleSet{}, fmt.Errorf("unsupported ignore mode %d", fr.GetIgnore())
@@ -150,6 +171,9 @@ func lowerFieldRules(fd *protogen.Field) (fieldRuleSet, error) {
 }
 
 func lowerStandard(fd *protogen.Field, fr *validatepb.FieldRules) ([]loweredRule, error) {
+	if err := checkRuleFields(fr.ProtoReflect()); err != nil {
+		return nil, err
+	}
 	switch {
 	case fr.GetString_() != nil:
 		return lowerString(fr.GetString_())
@@ -285,6 +309,22 @@ func directCmp(out *[]loweredRule, id, message, symbol, rhs string) {
 		}})
 }
 
+// cmpLtGt compares the upper bound to the lower. Only reversed bounds invert.
+func rangeRule(prefix string, ltK, gtK, cmpLtGt int) (id string, inverted bool) {
+	lower, upper := "gt", "lt"
+	if gtK == 2 {
+		lower = "gte"
+	}
+	if ltK == 2 {
+		upper = "lte"
+	}
+	id = prefix + "." + lower + "_" + upper
+	if cmpLtGt < 0 {
+		return id + "_exclusive", true
+	}
+	return id, false
+}
+
 // lowerTimeCmp implements the shared const/lt/lte/gt/gte semantics for
 // timestamp/duration rules over a rendered constant, including the inverted
 // range disjunction.
@@ -300,19 +340,18 @@ func lowerTimeCmp(prefix string, hasConst bool, constS string,
 	ltOp := map[int]string{1: "<", 2: "≤"}
 	gtOp := map[int]string{1: ">", 2: "≥"}
 	switch {
-	case ltK != 0 && gtK != 0 && cmpLtGt > 0:
-		gs, ls, go_, lo := gtS, ltS, gtOp[gtK], ltOp[ltK]
-		out = append(out, loweredRule{id: prefix + ".gt_lt",
-			message: fmt.Sprintf("value must be %s %s and %s %s", go_, gs, lo, ls),
-			direct: func(_ *fileGen, subject string) (string, int, error) {
-				return subject + " " + go_ + " " + gs + " ∧ " + subject + " " + lo + " " + ls, 35, nil
-			}})
 	case ltK != 0 && gtK != 0:
-		gs, ls, go_, lo := gtS, ltS, gtOp[gtK], ltOp[ltK]
-		out = append(out, loweredRule{id: prefix + ".gt_lt_exclusive",
-			message: fmt.Sprintf("value must be %s %s or %s %s", lo, ls, go_, gs),
+		id, inverted := rangeRule(prefix, ltK, gtK, cmpLtGt)
+		left, right := gtOp[gtK]+" "+gtS, ltOp[ltK]+" "+ltS
+		word, op, prec := "and", "∧", 35
+		if inverted {
+			left, right = right, left
+			word, op, prec = "or", "∨", 30
+		}
+		out = append(out, loweredRule{id: id,
+			message: fmt.Sprintf("value must be %s %s %s", left, word, right),
 			direct: func(_ *fileGen, subject string) (string, int, error) {
-				return subject + " " + lo + " " + ls + " ∨ " + subject + " " + go_ + " " + gs, 30, nil
+				return subject + " " + left + " " + op + " " + subject + " " + right, prec, nil
 			}})
 	case ltK == 1:
 		directCmp(&out, prefix+".lt", "value must be < "+ltS, "<", ltS)
@@ -329,7 +368,7 @@ func lowerTimeCmp(prefix string, hasConst bool, constS string,
 func lowerTimestamp(r *validatepb.TimestampRules) ([]loweredRule, error) {
 	if r.GetLtNow() || r.GetGtNow() || r.HasWithin() {
 		return nil, fmt.Errorf("timestamp lt_now/gt_now/within are not supported: " +
-			"Cel.now is opaque (no runtime value); keep evaluation-time constraints outside the refinement")
+			"validators have no explicit evaluation timestamp")
 	}
 	ltK, ltV := 0, (*timestamppb.Timestamp)(nil)
 	if r.HasLt() {
@@ -632,7 +671,7 @@ func lowerUintRules(prefix string, constV uint64, hasConst bool, ltK int, ltV ui
 }
 
 // lowerNumeric implements protovalidate's shared numeric semantics, including
-// the inverted-range disjunction when lt ≤ gt.
+// the inverted-range disjunction.
 func lowerNumeric(prefix, constS string, hasConst bool, ltK int, ltS string,
 	gtK int, gtS string, cmpLtGt int, in, notIn []string, finite bool) ([]loweredRule, error) {
 	var out []loweredRule
@@ -645,12 +684,16 @@ func lowerNumeric(prefix, constS string, hasConst bool, ltK int, ltS string,
 	ltOp := map[int]string{1: "<", 2: "<="}
 	gtOp := map[int]string{1: ">", 2: ">="}
 	switch {
-	case ltK != 0 && gtK != 0 && cmpLtGt > 0:
-		add(prefix+".gt_lt", fmt.Sprintf("value must be %s %s and %s %s", gtOp[gtK], gtS, ltOp[ltK], ltS),
-			fmt.Sprintf("this %s %s && this %s %s", gtOp[gtK], gtS, ltOp[ltK], ltS))
 	case ltK != 0 && gtK != 0:
-		add(prefix+".gt_lt_exclusive", fmt.Sprintf("value must be %s %s or %s %s", ltOp[ltK], ltS, gtOp[gtK], gtS),
-			fmt.Sprintf("this %s %s || this %s %s", ltOp[ltK], ltS, gtOp[gtK], gtS))
+		id, inverted := rangeRule(prefix, ltK, gtK, cmpLtGt)
+		left, right := gtOp[gtK]+" "+gtS, ltOp[ltK]+" "+ltS
+		word, op := "and", "&&"
+		if inverted {
+			left, right = right, left
+			word, op = "or", "||"
+		}
+		add(id, fmt.Sprintf("value must be %s %s %s", left, word, right),
+			fmt.Sprintf("this %s %s this %s", left, op, right))
 	case ltK != 0:
 		id := ".lt"
 		if ltK == 2 {
@@ -1114,7 +1157,10 @@ func lowerItemRules(fd *protogen.Field, elem protoreflect.FieldDescriptor, fr *v
 	}
 	for i := range rules {
 		if rules[i].cel != "" {
-			rules[i].pathAttrs = pathAttrsForElement(elem)
+			rules[i].pathAttrs, err = valuePathTypes(elem, rules[i].cel, true)
+			if err != nil {
+				return nil, fmt.Errorf("rule %q: %w", rules[i].id, err)
+			}
 		}
 	}
 	for _, r := range withBareExpressions(fr.GetCel(), fr.GetCelExpression()) {
@@ -1122,7 +1168,10 @@ func lowerItemRules(fd *protogen.Field, elem protoreflect.FieldDescriptor, fr *v
 		if cerr != nil {
 			return nil, cerr
 		}
-		lr.pathAttrs = pathAttrsForElement(elem)
+		lr.pathAttrs, err = valuePathTypes(elem, lr.cel, true)
+		if err != nil {
+			return nil, fmt.Errorf("rule %q: %w", lr.id, err)
+		}
 		rules = append(rules, lr)
 	}
 	if fr.GetIgnore() == validatepb.Ignore_IGNORE_IF_ZERO_VALUE && elem.Kind() != protoreflect.MessageKind && len(rules) > 0 {

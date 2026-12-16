@@ -1,14 +1,9 @@
 package leanvalidate
 
-// Path-attribute resolution: the celtolean translation is deliberately
-// type-free, but several constructs need proto-descriptor knowledge to render
-// soundly — enum-typed values (CEL compares enums as ints; the generated
-// inductive needs its .toInt32 view), map selection sugar (m.key must become
-// guarded indexing), and the numeric domain of scalar values (which fixes the
-// Lean type a literal elaborates against, and the width CEL arithmetic is
-// performed at). The plugin resolves every `this`-rooted select path of a rule
-// against the descriptors and hands the classification to the translator via
-// celtolean.Options.PathAttrs.
+// The translator needs descriptor types for Boolean predicates, enum number
+// projections, guarded map selection, literal ranges and arithmetic width.
+// Resolve every `this`-rooted path and pass the resulting classification to
+// celtolean.Options.PathAttrs and MessageTypes.
 //
 // Unknown field names along a path are left unclassified: heads are already
 // rejected (ThisFields) or surface as Lean elaboration errors on the base
@@ -25,33 +20,56 @@ import (
 	"github.com/petersonbill64/protovalidate-lean/celtolean"
 )
 
+// Preserve nominal message identities alongside the scalar and container
+// attributes. Two paths may have the same field layout yet refer to
+// different Lean structures.
+type pathTypes struct {
+	attrs    map[string]celtolean.PathAttr
+	messages map[string]string
+}
+
+func (p *pathTypes) record(path string, attr celtolean.PathAttr, msg protoreflect.MessageDescriptor) {
+	if attr == 0 {
+		return
+	}
+	if p.attrs == nil {
+		p.attrs = map[string]celtolean.PathAttr{}
+	}
+	p.attrs[path] = attr
+	if msg != nil {
+		if p.messages == nil {
+			p.messages = map[string]string{}
+		}
+		p.messages[path] = string(msg.FullName())
+	}
+}
+
+func (p pathTypes) options(opts celtolean.Options) celtolean.Options {
+	opts.PathAttrs, opts.MessageTypes = p.attrs, p.messages
+	return opts
+}
+
 // pathAttrsForMessage classifies the select paths of a message-level rule.
-func pathAttrsForMessage(msg protoreflect.MessageDescriptor, cel string) (map[string]celtolean.PathAttr, error) {
+func pathAttrsForMessage(msg protoreflect.MessageDescriptor, cel string) (pathTypes, error) {
 	paths, err := celtolean.SelectPaths(cel)
 	if err != nil {
-		return nil, err
+		return pathTypes{}, err
 	}
-	attrs, err := resolvePaths(paths, resolveNode{msg: msg})
-	if err != nil {
-		return nil, err
-	}
-	if attrs == nil {
-		attrs = map[string]celtolean.PathAttr{}
-	}
-	attrs[""] = celtolean.PathMessage
-	return attrs, nil
+	var attrs pathTypes
+	err = attrs.resolve(paths, resolveNode{msg: msg}, "")
+	return attrs, err
 }
 
 // pathAttrsForAuthorization classifies paths in the synthetic method-policy
 // value `{ principal, request }`. The two roots intentionally remain visible
 // in the returned keys because celtolean tracks paths using the original CEL
 // spelling even after ThisFields substitutes the corresponding Lean views.
-func pathAttrsForAuthorization(principal, request protoreflect.MessageDescriptor, cel string) (map[string]celtolean.PathAttr, error) {
+func pathAttrsForAuthorization(principal, request protoreflect.MessageDescriptor, cel string) (pathTypes, error) {
 	paths, err := celtolean.SelectPaths(cel)
 	if err != nil {
-		return nil, err
+		return pathTypes{}, err
 	}
-	out := map[string]celtolean.PathAttr{}
+	var out pathTypes
 	for _, root := range []struct {
 		name string
 		msg  protoreflect.MessageDescriptor
@@ -62,21 +80,14 @@ func pathAttrsForAuthorization(principal, request protoreflect.MessageDescriptor
 			if strings.HasPrefix(path, prefix) {
 				relative := strings.TrimPrefix(path, prefix)
 				if err := validateDescriptorPath(relative, resolveNode{msg: root.msg}); err != nil {
-					return nil, fmt.Errorf("path this.%s: %w", path, err)
+					return pathTypes{}, fmt.Errorf("path this.%s: %w", path, err)
 				}
 				sub[relative] = true
 			}
 		}
-		attrs, err := resolvePaths(sub, resolveNode{msg: root.msg})
-		if err != nil {
-			return nil, err
+		if err := out.resolve(sub, resolveNode{msg: root.msg}, root.name); err != nil {
+			return pathTypes{}, err
 		}
-		for path, attr := range attrs {
-			out[root.name+"."+path] = attr
-		}
-	}
-	if len(out) == 0 {
-		return nil, nil
 	}
 	return out, nil
 }
@@ -391,70 +402,36 @@ func validateDescriptorPath(path string, start resolveNode) error {
 
 // pathAttrsForField classifies `this` (and any deeper selects) for a
 // field-level rule: this denotes the field value.
-func pathAttrsForField(fd protoreflect.FieldDescriptor, cel string) (map[string]celtolean.PathAttr, error) {
+func pathAttrsForField(fd protoreflect.FieldDescriptor, cel string) (pathTypes, error) {
+	return valuePathTypes(fd, cel, false)
+}
+
+// Element rules see a single repeated item, map key or map value. Resolve
+// any message paths in the element just as for an ordinary field.
+func valuePathTypes(fd protoreflect.FieldDescriptor, cel string, asElement bool) (pathTypes, error) {
 	paths, err := celtolean.SelectPaths(cel)
 	if err != nil {
-		return nil, err
+		return pathTypes{}, err
 	}
-	switch {
-	case fd.IsMap():
-		attrs, err := resolvePaths(paths, resolveNode{container: fd})
-		if err != nil {
-			return nil, err
-		}
-		if attrs == nil {
-			attrs = map[string]celtolean.PathAttr{}
-		}
-		attrs[""] = celtolean.PathMapSelect
-		return attrs, nil
-	case fd.IsList():
-		// Selects on a list value are a CEL type error, but its elements are
-		// reachable through comprehensions and indexing.
-		return resolvePaths(paths, resolveNode{container: fd})
-	case fd.Kind() == protoreflect.EnumKind:
-		if len(paths) > 0 {
-			return nil, fmt.Errorf("cannot select fields of the enum-typed value `this`")
-		}
-		return map[string]celtolean.PathAttr{"": celtolean.PathEnumInt}, nil
-	case fd.Kind() == protoreflect.MessageKind || fd.Kind() == protoreflect.GroupKind:
-		attrs, err := resolvePaths(paths, resolveNode{msg: fd.Message()})
-		if err != nil {
-			return nil, err
-		}
-		if attrs == nil {
-			attrs = map[string]celtolean.PathAttr{}
-		}
-		attrs[""] = celtolean.PathMessage
-		return attrs, nil
-	default:
-		if a, ok := numericAttr[fd.Kind()]; ok {
-			return map[string]celtolean.PathAttr{"": a}, nil
-		}
-		return nil, nil
+	var attrs pathTypes
+	attr, node := stepValue(fd, asElement)
+	if attr == celtolean.PathEnumInt && len(paths) > 0 {
+		return pathTypes{}, fmt.Errorf("cannot select fields of the enum-typed value `this`")
 	}
+	if node.msg != nil || node.container != nil {
+		err = attrs.resolve(paths, node, "")
+	} else {
+		attrs.record("", attr, nil)
+	}
+	return attrs, err
 }
 
-// pathAttrsForElement classifies `this` for element-level rules
-// (repeated.items / map.keys / map.values custom CEL).
-func pathAttrsForElement(elem protoreflect.FieldDescriptor) map[string]celtolean.PathAttr {
-	if elem == nil {
-		return nil
-	}
-	if elem.Kind() == protoreflect.EnumKind {
-		return map[string]celtolean.PathAttr{"": celtolean.PathEnumInt}
-	}
-	if elem.Kind() == protoreflect.MessageKind || elem.Kind() == protoreflect.GroupKind {
-		return map[string]celtolean.PathAttr{"": celtolean.PathMessage}
-	}
-	if a, ok := numericAttr[elem.Kind()]; ok {
-		return map[string]celtolean.PathAttr{"": a}
-	}
-	return nil
-}
-
-// numericAttr maps a proto scalar kind to the numeric domain the translator
-// range-checks literals against (and widens 32-bit arithmetic out of).
-var numericAttr = map[protoreflect.Kind]celtolean.PathAttr{
+// scalarAttr preserves Boolean predicates and the numeric domains used for
+// literal range checks and arithmetic widening.
+var scalarAttr = map[protoreflect.Kind]celtolean.PathAttr{
+	protoreflect.BoolKind:     celtolean.PathBool,
+	protoreflect.StringKind:   celtolean.PathString,
+	protoreflect.BytesKind:    celtolean.PathBytes,
 	protoreflect.Int32Kind:    celtolean.PathInt32,
 	protoreflect.Sint32Kind:   celtolean.PathInt32,
 	protoreflect.Sfixed32Kind: celtolean.PathInt32,
@@ -524,33 +501,55 @@ func stepValue(fd protoreflect.FieldDescriptor, asElement bool) (celtolean.PathA
 		return celtolean.PathMapSelect, resolveNode{container: fd}
 	}
 	if !asElement && fd.IsList() {
-		return 0, resolveNode{container: fd}
+		return celtolean.PathArray, resolveNode{container: fd}
 	}
 	switch fd.Kind() {
 	case protoreflect.MessageKind, protoreflect.GroupKind:
+		if !asElement && fd.HasPresence() && !fd.ContainingMessage().IsMapEntry() &&
+			fd.ContainingOneof() == nil && !strings.HasPrefix(string(fd.Message().FullName()), "google.protobuf.") {
+			return celtolean.PathMessageField, resolveNode{msg: fd.Message()}
+		}
 		return celtolean.PathMessage, resolveNode{msg: fd.Message()}
 	case protoreflect.EnumKind:
 		return celtolean.PathEnumInt, resolveNode{}
 	default:
-		return numericAttr[fd.Kind()], resolveNode{}
+		return scalarAttr[fd.Kind()], resolveNode{}
 	}
 }
 
-func resolvePaths(paths map[string]bool, start resolveNode) (map[string]celtolean.PathAttr, error) {
-	if len(paths) == 0 {
-		return nil, nil
-	}
+func (attrs *pathTypes) resolve(paths map[string]bool, start resolveNode, root string) error {
 	sorted := make([]string, 0, len(paths))
 	for p := range paths {
 		sorted = append(sorted, p)
 	}
 	sort.Strings(sorted)
 
-	attrs := map[string]celtolean.PathAttr{}
+	// Whole-collection operations such as `this == [1]` and `1 in this.ids`
+	// consume elements without an explicit index or comprehension in the AST.
+	recordElements := func(path string, container protoreflect.FieldDescriptor) {
+		if container == nil {
+			return
+		}
+		iter, index := container, container
+		if container.IsMap() {
+			iter, index = container.MapKey(), container.MapValue()
+		}
+		attr, node := stepValue(iter, true)
+		attrs.record(celtolean.IterElem(path), attr, node.msg)
+		attr, node = stepValue(index, true)
+		attrs.record(celtolean.IndexElem(path), attr, node.msg)
+	}
+	recordElements(root, start.container)
+	if start.msg != nil {
+		attrs.record(root, celtolean.PathMessage, start.msg)
+	} else if start.container != nil {
+		attr, _ := stepValue(start.container, false)
+		attrs.record(root, attr, nil)
+	}
 	for _, path := range sorted {
 		comps := pathComps(path)
 		node := start
-		prefix := ""
+		prefix := root
 		for i, comp := range comps {
 			last := i == len(comps)-1
 			withComp := joinPath(prefix, comp)
@@ -590,13 +589,14 @@ func resolvePaths(paths map[string]bool, start resolveNode) (map[string]celtolea
 			}
 
 			attr, next := stepValue(fd, asElement)
+			recordElements(withComp, next.container)
 			if attr == celtolean.PathEnumInt && !last {
-				return nil, fmt.Errorf("path this.%s selects through the enum-typed field %q", path, comp)
+				return fmt.Errorf("path this.%s selects through the enum-typed field %q", path, comp)
 			}
 			// Map fields are marked wherever they occur (the selection sugar
 			// fires on intermediate hops); everything else only as a leaf.
 			if attr != 0 && (last || attr == celtolean.PathMapSelect) {
-				attrs[withComp] = attr
+				attrs.record(withComp, attr, next.msg)
 			}
 			if next.msg == nil && next.container == nil && !last {
 				break // scalar leaf selected further: CEL type error
@@ -605,8 +605,5 @@ func resolvePaths(paths map[string]bool, start resolveNode) (map[string]celtolea
 			prefix = withComp
 		}
 	}
-	if len(attrs) == 0 {
-		return nil, nil
-	}
-	return attrs, nil
+	return nil
 }

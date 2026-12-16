@@ -42,6 +42,9 @@ func evaluated(name, expression, leanType, leanValue string, domain celtolean.Pa
 }
 
 func main() {
+	innerRows := func(qty uint32) map[string]any {
+		return map[string]any{"tag": "t", "rows": []map[string]map[string]uint32{{"inner": {"qty": qty}}}}
+	}
 	intResult := func(a, b int64, modulo bool) ref.Val {
 		if modulo {
 			return types.Int(a).Modulo(types.Int(b))
@@ -49,6 +52,31 @@ func main() {
 		return types.Int(a).Divide(types.Int(b))
 	}
 	samples := []sample{
+		evaluated("subtraction_not_natural", "1 - 2 == 0", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("subtraction_negative", "1 - 2 == -1", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("literal_negative_division", "(1 - 8) / 2 == -3", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("literal_negative_remainder", "-(1 + 6) % 2 == -1", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("literal_negative_product", "(1 - 2) * 2 == -2", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("double_negation", "-(-(1 - 2)) == -1", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("concat_signed_subtraction", "([1] + [2]).exists(n, n - 2 == -1)", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("false_binder", "[true].all(False, false && False)", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("list_literal_subtraction", "[1][0] - 2 == -1", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("map_literal_subtraction", "[1].map(n, n - 2).exists(n, n == 0)", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("conditional_signed", "(true ? 2147483648 : this) > this", "Int32", "0", celtolean.PathInt32, int64(0)),
+		evaluated("conditional_unsigned", "(false ? this : 4294967296u) > this", "UInt32", "0", celtolean.PathUInt32, uint64(0)),
+		evaluated("conditional_signed_no_wrap", "this == (true ? 2147483648 : 0)", "Int32", "(-2147483648)", celtolean.PathInt32, int64(math.MinInt32)),
+		evaluated("conditional_unsigned_no_wrap", "this == (false ? 1u : 4294967296u)", "UInt32", "0", celtolean.PathUInt32, uint64(0)),
+		evaluated("conditional_negative", "(true ? -1 : 0) < 0", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("conditional_float", "(false ? this : 1.1) < this", "Float32", "1.1", celtolean.PathFloat, float32(1.1)),
+		evaluated("list_boolean_error", "[!(1u / this == 1u)].size() == 1", "UInt64", "0", celtolean.PathUInt64, uint64(0)),
+		evaluated("list_boolean_false", "[!(1u / this == 1u)].size() == 1", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+		evaluated("list_boolean_absorbed", "[(1u / this == 1u) || true].size() == 1", "UInt64", "0", celtolean.PathUInt64, uint64(0)),
+		evaluated("map_value_error", "{'key': !(1 / this == 1)}.size() == 1", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("map_key_error", "{!(1 / this == 1): 1}.size() == 1", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("map_boolean_error", "this.map(n, !(1 / n == 1)).size() == 1", "Array Int64", "#[0]", 0, []int64{0}),
+		evaluated("map_boolean_false", "this.map(n, !(1 / n == 1)).size() == 1", "Array Int64", "#[1]", 0, []int64{1}),
+		evaluated("map_filtered_boolean_error", "this.map(n, n == 0, !(1 / n == 1)).size() == 1", "Array Int64", "#[0, 1]", 0, []int64{0, 1}),
+		evaluated("map_filtered_boolean_skip", "this.map(n, n != 0, !(1 / n == 1)).size() == 1", "Array Int64", "#[0, 1]", 0, []int64{0, 1}),
 		{"division_zero", "this / 0 == 0", "Int64", "1", celtolean.PathInt64, intResult(1, 0, false).Equal(types.Int(0))},
 		{"division_overflow", "this / -1 == this", "Int64", "(-9223372036854775808)", celtolean.PathInt64, intResult(math.MinInt64, -1, false).Equal(types.Int(math.MinInt64))},
 		{"division_negative", "this / 2 == -3", "Int64", "(-7)", celtolean.PathInt64, intResult(-7, 2, false).Equal(types.Int(-3))},
@@ -72,6 +100,99 @@ func main() {
 		{"unique_float_signed_zero", "this.unique()", "Array Float", "#[-0.0, 0.0]", 0, types.False},
 		{"unique_float_repeated", "this.unique()", "Array Float", "#[1.5, 1.5]", 0, types.False},
 		{"unique_float_distinct", "this.unique()", "Array Float", "#[1.5, 2.0]", 0, types.True},
+		evaluated("membership_subtraction", "this in [1 - 2]", "Int32", "(-1)", celtolean.PathInt32, int32(-1)),
+		evaluated("membership_subtraction_not_zero", "this in [1 - 2]", "Int32", "0", celtolean.PathInt32, int32(0)),
+		evaluated("membership_computed_key", "this in {1 - 2: true}", "Int32", "(-1)", celtolean.PathInt32, int32(-1)),
+		evaluated("membership_float_precision", "this in [1.1]", "Float32", "1.1", celtolean.PathFloat, float32(1.1)),
+		evaluated("array_unsigned_no_wrap", "this == [4294967296u]", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("array_signed_no_wrap", "this == [2147483648]", "Array Int32", "#[-2147483648]", 0, []int32{math.MinInt32}),
+		evaluated("array_negative_no_wrap", "this == [-2147483649]", "Array Int32", "#[2147483647]", 0, []int32{math.MaxInt32}),
+		evaluated("array_signed_boundaries", "[-2147483648, 2147483647] == this", "Array Int32", "#[-2147483648, 2147483647]", 0, []int32{math.MinInt32, math.MaxInt32}),
+		evaluated("array_computed", "this == [1 - 2]", "Array Int32", "#[-1]", 0, []int32{-1}),
+		evaluated("array_concat_no_wrap", "this + [4294967296u] != [0u, 0u]", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("array_conditional_no_wrap", "(true ? this : [0u]) == [4294967296u]", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("array_mixed", "this == [1]", "Array UInt32", "#[1]", 0, []uint32{1}),
+		evaluated("array_mixed_sign", "this != [-1]", "Array UInt32", "#[4294967295]", 0, []uint32{math.MaxUint32}),
+		evaluated("array_filter_exists", "this.filter(x, x > 0).exists(y, y + 1 > 0)", "Array Int32", "#[-1, 2147483647]", 0, []int32{-1, math.MaxInt32}),
+		evaluated("nested_array_siblings", "[this, [4294967296u]][0][0] == 4294967296u", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("nested_mixed_equality", "[this] == [[1]]", "Array UInt32", "#[1]", 0, []uint32{1}),
+		evaluated("nested_mixed_inequality", "[[this]] != [[[-1]]]", "Array UInt32", "#[4294967295]", 0, []uint32{math.MaxUint32}),
+		evaluated("nested_float_nan", "[[this]] != [[this]]", "Array Float", "#[(0.0 / 0.0)]", 0, []float64{math.NaN()}),
+		evaluated("nested_membership", "this in [this]", "Array Int32", "#[-1]", 0, []int32{-1}),
+		evaluated("nested_membership_int32", "[1] in this", "Array (Array Int32)", "#[#[0], #[1]]", 0, [][]int32{{0}, {1}}),
+		evaluated("nested_membership_uint32", "[1] in this", "Array (Array UInt32)", "#[#[1]]", 0, [][]uint32{{1}}),
+		evaluated("nested_membership_string", "['x'] in this", "Array (Array String)", `#[#["x"]]`, 0, [][]string{{"x"}}),
+		evaluated("nested_mixed_membership", "[[1u]] in [[this]]", "Array Int32", "#[1]", 0, []int32{1}),
+		evaluated("nested_map_equality", "{'k': [this]} == {'k': [[1]]}", "Array UInt32", "#[1]", 0, []uint32{1}),
+		evaluated("nested_map_membership", "this in [{'k': [1]}]", "Std.HashMap String (Array UInt32)", `(Std.HashMap.ofList [("k", #[1])])`, 0, map[string][]uint32{"k": {1}}),
+		evaluated("map_mixed_keys", "this == {0: 'foo'}", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_mixed_keys_no_wrap", "this == {-1: 'foo'}", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(4294967295, "foo")])`, 0, map[uint32]string{math.MaxUint32: "foo"}),
+		evaluated("nested_literal_select", "{'xs': this}.xs[0] == 4294967296u", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("nested_array_choice", "(true ? this : [4294967296u])[0] == 0u", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("array_string_choice", "(true ? this : ['x'])[0] == 'x'", "Array String", `#["y"]`, 0, []string{"y"}),
+		evaluated("nested_list_choice", "(true ? this : [4294967296u])[0] == 0u", "List UInt32", "[0]", 0, []uint32{0}),
+		evaluated("nested_list_array", "this == [[1u]]", "List (Array Int32)", "[#[1]]", 0, [][]int32{{1}}),
+		evaluated("nested_map_choice", "(true ? this : {'k': 0u})['k'] == 0u", "Std.HashMap String UInt32", `(Std.HashMap.ofList [("k", 0)])`, 0, map[string]uint32{"k": 0}),
+		evaluated("computed_key_choice", "(this.size() > 0 ? this : {1u: 'bar'})[dyn(this.size())] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(1, "foo")])`, 0, map[uint32]string{1: "foo"}),
+		evaluated("nested_key_choice", "(true ? this : {0u: 'x'})[0u] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("nested_map_array_choice", "(false ? this : {'k': [4294967296u]})['k'][0] == 4294967296u", "Std.HashMap String (Array UInt32)", `(Std.HashMap.ofList [("k", #[0])])`, 0, map[string][]uint32{"k": {0}}),
+		evaluated("rows_uint32", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 4294967296u", "Batch UInt32", `⟨"t", #[⟨0, none⟩]⟩`, celtolean.PathUInt32, map[string]any{"tag": "t", "rows": []map[string]uint32{{"count": 0}}}),
+		evaluated("rows_int32", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 2147483648", "Batch Int32", `⟨"t", #[⟨-2147483648, none⟩]⟩`, celtolean.PathInt32, map[string]any{"tag": "t", "rows": []map[string]int32{{"count": math.MinInt32}}}),
+		evaluated("rows_int32_zero", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 4294967296", "Batch Int32", `⟨"t", #[⟨0, none⟩]⟩`, celtolean.PathInt32, map[string]any{"tag": "t", "rows": []map[string]int32{{"count": 0}}}),
+		evaluated("rows_present", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 0u", "Batch UInt32", `⟨"t", #[⟨0, none⟩]⟩`, celtolean.PathUInt32, map[string]any{"tag": "t", "rows": []map[string]uint32{{"count": 0}}}),
+		evaluated("rows_inner_no_wrap", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 4294967296u", "Batch UInt32", `⟨"t", #[⟨0, some ⟨0⟩⟩]⟩`, celtolean.PathUInt32, innerRows(0)),
+		evaluated("rows_inner_present", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 7u", "Batch UInt32", `⟨"t", #[⟨0, some ⟨7⟩⟩]⟩`, celtolean.PathUInt32, innerRows(7)),
+		// An absent protobuf message exposes the default instance when traversed.
+		evaluated("rows_inner_default", "(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 0u", "Batch UInt32", `⟨"t", #[⟨0, none⟩]⟩`, celtolean.PathUInt32, innerRows(0)),
+		evaluated("nested_uint32", "[this][0][0] == 4294967296u", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("nested_int32_high", "[this][0][0] == 2147483648", "Array Int32", "#[-2147483648]", 0, []int32{math.MinInt32}),
+		evaluated("nested_int32_low", "[this][0][0] == -2147483649", "Array Int32", "#[2147483647]", 0, []int32{math.MaxInt32}),
+		evaluated("nested_map", "{'outer': this}['outer']['inner'] == 4294967296u", "Std.HashMap String UInt32", `(Std.HashMap.ofList [("inner", 0)])`, 0, map[string]uint32{"inner": 0}),
+		evaluated("nested_map_select", "{'outer': this}['outer'].inner == 4294967296u", "Std.HashMap String UInt32", `(Std.HashMap.ofList [("inner", 0)])`, 0, map[string]uint32{"inner": 0}),
+		evaluated("nested_map_has", "has([this][0].inner)", "Std.HashMap String UInt32", `(Std.HashMap.ofList [("inner", 0)])`, 0, map[string]uint32{"inner": 0}),
+		evaluated("nested_map_absent", "!has([this][0].inner)", "Std.HashMap String UInt32", `(Std.HashMap.ofList [])`, 0, map[string]uint32{}),
+		evaluated("nested_map_literal", "{'a': {'b': this}}['a']['b'][0] == 2147483648", "Array Int32", "#[-2147483648]", 0, []int32{math.MinInt32}),
+		evaluated("nested_carrier", "this[0][0u][0] + 1 == 2147483648", "Array (Std.HashMap UInt32 (Array Int32))", `#[Std.HashMap.ofList [(0, #[2147483647])]]`, 0, []map[uint32][]int32{{0: {math.MaxInt32}}}),
+		evaluated("nested_exists", "[this].exists(row, row.exists(n, n == 4294967296u))", "Array UInt32", "#[0]", 0, []uint32{0}),
+		evaluated("nested_map_filter", "[this].map(row, row).filter(row, true)[0][0] == -2147483649", "Array Int32", "#[2147483647]", 0, []int32{math.MaxInt32}),
+		evaluated("nested_index_valid", "[[this]][0][0][0] == 4294967295u", "Array UInt32", "#[4294967295]", 0, []uint32{math.MaxUint32}),
+		evaluated("map_uint32_key", "this[0u] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_uint32_key_overflow", "this[4294967296u] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_uint32_dynamic_overflow", "this[uint(this.size()) + 4294967295u] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_uint32_missing_negated", "!(this[4294967296u] == 'bar')", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_int32_key_underflow", "this[-2147483649] == 'foo'", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(2147483647, "foo")])`, 0, map[int32]string{math.MaxInt32: "foo"}),
+		evaluated("map_int32_key_min", "this[-2147483648] == 'foo'", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(-2147483648, "foo")])`, 0, map[int32]string{math.MinInt32: "foo"}),
+		// Store the key a wrapping conversion would have selected. An out-of-range
+		// lookup is a CEL error even inside negation.
+		evaluated("map_uint32_dyn_zero", "this[dyn(0)] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_uint32_dyn_negative", "this[dyn(-1)] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(4294967295, "foo")])`, 0, map[uint32]string{math.MaxUint32: "foo"}),
+		evaluated("map_uint32_dyn_high", "this[dyn(4294967296)] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_uint32_dyn_negated", "!(this[dyn(4294967296)] == 'foo')", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
+		evaluated("map_int32_dyn_zero", "this[dyn(0u)] == 'foo'", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[int32]string{0: "foo"}),
+		evaluated("map_int32_dyn_high", "this[dyn(2147483648u)] == 'foo'", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(-2147483648, "foo")])`, 0, map[int32]string{math.MinInt32: "foo"}),
+		evaluated("map_int32_dyn_negated", "!(this[dyn(2147483648u)] == 'foo')", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(-2147483648, "foo")])`, 0, map[int32]string{math.MinInt32: "foo"}),
+		evaluated("map_uint64_dyn_max", "this[dyn(9223372036854775807)] == 'foo'", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(9223372036854775807, "foo")])`, 0, map[uint64]string{math.MaxInt64: "foo"}),
+		evaluated("map_uint64_dyn_negative", "!(this[dyn(-1)] == 'bar')", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(18446744073709551615, "foo")])`, 0, map[uint64]string{math.MaxUint64: "foo"}),
+		evaluated("map_int64_dyn_max", "this[dyn(9223372036854775807u)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(9223372036854775807, "foo")])`, 0, map[int64]string{math.MaxInt64: "foo"}),
+		evaluated("map_int64_dyn_high", "this[dyn(9223372036854775808u)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(-9223372036854775808, "foo")])`, 0, map[int64]string{math.MinInt64: "foo"}),
+		evaluated("list_int32_index", "['foo'][this] == 'foo'", "Int32", "0", 0, int32(0)),
+		evaluated("list_int32_negative_index", "['foo'][this] == 'foo'", "Int32", "(-1)", 0, int32(-1)),
+		evaluated("list_int64_index", "['foo'][this] == 'foo'", "Int64", "0", 0, int64(0)),
+		evaluated("array_float_signed_zero", "this == [0.0]", "Array Float32", "#[-0.0]", 0, []float32{float32(math.Copysign(0, -1))}),
+		evaluated("array_float_nan", "this == this", "Array Float", "#[(0.0 / 0.0)]", 0, []float64{math.NaN()}),
+		evaluated("array_float_precision", "this == [1.1]", "Array Float32", "#[1.1]", 0, []float32{1.1}),
+		{"ip_conditional", "this.isIp(true ? 4 : 6)", "String", `"192.0.2.1"`, 0, types.True},
+		{"ip_conversion", "this.isIp(int(4u))", "String", `"192.0.2.1"`, 0, types.True},
+		{"ip_prefix_collection_bool", "this.isIpPrefix([1 == 1][0])", "String", `"192.168.1.1/24"`, 0, types.False},
+		{"ip_prefix_boolean_error", "this.isIpPrefix(2+2, !(1/0 == 0))", "String", `"192.168.1.1/24"`, 0, intResult(1, 0, false)},
+		{"ip_prefix_strict_error", "this.isIpPrefix(!(1/0 == 0))", "String", `"192.168.1.1/24"`, 0, intResult(1, 0, false)},
+		{"host_and_port_error", "this.isHostAndPort(!(1/0 == 0))", "String", `"example.com"`, 0, intResult(1, 0, false)},
+		{"host_and_port_error_negated", "!this.isHostAndPort(!(1/0 == 0))", "String", `"bad host"`, 0, intResult(1, 0, false)},
+		{"host_and_port_error_absorbed", "this.isHostAndPort((1/0 == 0) || true)", "String", `"example.com:80"`, 0, types.True},
+		{"ip_computed", "this.isIp(2 + 2)", "String", `"2001:db8::1"`, 0, types.False},
+		{"ip_prefix_conditional", "this.isIpPrefix(true ? 4 : 6)", "String", `"192.0.2.0/24"`, 0, types.True},
+		{"infinity_conditional", "this.isInf(true ? 1 : -1)", "Float", "(1.0 / 0.0)", celtolean.PathDouble, types.True},
+		{"infinity_opposite_sign", "this.isInf(true ? 1 : -1)", "Float", "(-1.0 / 0.0)", celtolean.PathDouble, types.False},
 		evaluated("membership_nan", "this in [this]", "Float", "(0.0 / 0.0)", celtolean.PathDouble, math.NaN()),
 		evaluated("membership_nan_array", "0.0 in this", "Array Float", "#[(0.0 / 0.0)]", 0, []float64{math.NaN()}),
 		evaluated("membership_signed_zero", "0.0 in this", "Array Float", "#[-0.0]", 0, []float64{math.Copysign(0, -1)}),
@@ -79,7 +200,7 @@ func main() {
 		evaluated("membership_uint_not_wrapped", "18446744073709551615u in this", "Array Int64", "#[-1]", 0, []int64{-1}),
 		evaluated("membership_int32_not_wrapped", "2147483648 in this", "Array Int32", "#[-2147483648]", 0, []int64{math.MinInt32}),
 		evaluated("membership_uint32", "this in [1, 2]", "UInt32", "2", celtolean.PathUInt32, uint64(2)),
-		evaluated("membership_enum_alias", "1 in this", "Array EnumValue", "#[.unknown 1, .known]", 0, []int64{1, 1}),
+		evaluated("membership_enum_alias", "1 in this", "Array EnumValue", "#[.unknown 1, .known]", celtolean.PathEnumInt, []int64{1, 1}),
 		evaluated("nan_negated_less", "!(this < 1.0)", "Float", "(0.0 / 0.0)", celtolean.PathDouble, math.NaN()),
 		evaluated("nan_negated_self_order", "!(this <= this)", "Float", "(0.0 / 0.0)", celtolean.PathDouble, math.NaN()),
 		evaluated("nan_order_absorbed", "(this < 0.0) || true", "Float", "(0.0 / 0.0)", celtolean.PathDouble, math.NaN()),
@@ -102,11 +223,33 @@ func main() {
 		evaluated("or_equality_absorbed", "(this / 0 == 0 || true) == true", "Int64", "1", celtolean.PathInt64, int64(1)),
 		evaluated("and_equality_absorbed", "(this / 0 == 0 && false) == false", "Int64", "1", celtolean.PathInt64, int64(1)),
 		evaluated("or_equality_error", "(this / 0 == 0 || false) == false", "Int64", "1", celtolean.PathInt64, int64(1)),
+		evaluated("bool_order_error", "(!(1 / 0 == 0)) < true", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_order_null_error", "dyn((!(1 / 0 == 0)) < true) != null", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_le_error", "false <= (!(1 / this == 0))", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_gt_error", "true > (!(1 / this == 0))", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_ge_error", "(!(1 / this == 0)) >= false", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_eq_error", "(!(1 / this == 0)) == false", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_ne_error", "true != (!(1 / this == 0))", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_eq_null_error", "dyn((!(1 / this == 0)) == false) != null", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_ne_null_error", "!(null == dyn(true != (!(1 / this == 0))))", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("bool_order_false_nonnull", "dyn((!(1 / this == 0)) < true) != null", "Int64", "1", celtolean.PathInt64, int64(1)),
+		evaluated("bool_order_true", "(!(1 / this == 0)) < true", "Int64", "2", celtolean.PathInt64, int64(2)),
 		evaluated("condition_absorbed", "(this / 0 == 0 || true) ? true : false", "Int64", "1", celtolean.PathInt64, int64(1)),
 		evaluated("condition_error", "(this / 0 == 0) ? true : true", "Int64", "1", celtolean.PathInt64, int64(1)),
 		evaluated("nested_condition_absorbed", "((this / 0 == 0 || true) ? this == 1 : false) == true", "Int64", "1", celtolean.PathInt64, int64(1)),
 		evaluated("conditional_skip_false_term", "(true ? this : this / 0) == this", "Int64", "1", celtolean.PathInt64, int64(1)),
 		evaluated("conditional_skip_true_term", "(false ? this / 0 : this) == this", "Int64", "1", celtolean.PathInt64, int64(1)),
+		evaluated("null_message_ne", "(this.tag == '' ? dyn(null) : this) != null", "Batch UInt32", `⟨"t", #[]⟩`, celtolean.PathUInt32, map[string]any{"tag": "t"}),
+		evaluated("null_message_eq", "null == (this.tag == '' ? dyn(null) : this)", "Batch UInt32", `⟨"", #[]⟩`, celtolean.PathUInt32, map[string]any{"tag": ""}),
+		evaluated("null_missing_row", "(this.tag == '' ? dyn(null) : this.rows[0]) != null", "Batch UInt32", `⟨"t", #[]⟩`, celtolean.PathUInt32, map[string]any{"tag": "t", "rows": []any{}}),
+		evaluated("null_double_valid", "(this == 0u ? dyn(null) : dyn(double('1.5'))) != null", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+		evaluated("null_predicate_error", "dyn(!(double('bad') == 0.0)) != null", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+		evaluated("null_absorbed_error", "dyn(double('bad') != 0.0 || true) != null", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+		evaluated("null_conditional_error", "dyn(this ? 1 / 0 : 42) != null", "Bool", "true", 0, true),
+		evaluated("null_conditional_skip", "dyn(this ? 1 / 0 : 42) != null", "Bool", "false", 0, false),
+		evaluated("null_conditional_negated", "!(null == dyn(this ? 1 / 0 : 42))", "Bool", "true", 0, true),
+		evaluated("null_timestamp_error", "dyn(timestamp(this)) != null", "String", `"bad"`, 0, "bad"),
+		evaluated("null_duration_error", "null != dyn(duration(this))", "String", `"bad"`, 0, "bad"),
 		evaluated("all_error_absorbed", "!this.all(v, 1 / v > 0)", "Array Int64", "#[0, -1]", 0, []int64{0, -1}),
 		evaluated("exists_error_absorbed", "this.exists(v, 1 / v > 0)", "Array Int64", "#[0, 1]", 0, []int64{0, 1}),
 		evaluated("exists_unabsorbed_error", "!this.exists(v, 1 / v > 0)", "Array Int64", "#[0, -1]", 0, []int64{0, -1}),
@@ -159,31 +302,58 @@ func main() {
 		evaluated("duration_fraction_no_digits", `duration(this) > duration("0s")`, "String", `"1.s"`, 0, "1.s"),
 		evaluated("duration_fraction_empty", `duration(this) <= duration("0s")`, "String", `".s"`, 0, ".s"),
 		evaluated("duration_greek_micro", `duration(this) > duration("0s")`, "String", `"1μs"`, 0, "1μs"),
+		evaluated("duration_max", `duration(this) >= duration("9223372036854775807ns")`, "String", `"9223372036854775807ns"`, 0, "9223372036854775807ns"),
+		evaluated("duration_max_truncated", `duration(this) >= duration("9223372036854775807ns")`, "String", `"9223372036854775807.4ns"`, 0, "9223372036854775807.4ns"),
+		evaluated("duration_max_rounded_overflow", `duration(this) > duration("0s")`, "String", `"9223372036854775807.99999999999999999ns"`, 0, "9223372036854775807.99999999999999999ns"),
 		evaluated("duration_positive_overflow", `duration(this) > duration("0s")`, "String", `"9223372036854775808ns"`, 0, "9223372036854775808ns"),
 		evaluated("duration_negative_min", `duration(this) < duration("0s")`, "String", `"-9223372036854775808ns"`, 0, "-9223372036854775808ns"),
+		evaluated("duration_min_rounded_overflow", `duration(this) < duration("0s")`, "String", `"-9223372036854775808.99999999999999999ns"`, 0, "-9223372036854775808.99999999999999999ns"),
+		evaluated("duration_dynamic_overflow_null", `dyn(duration(dyn('9223372036854775807.99999999999999999ns'))) != null`, "String", `""`, 0, ""),
+		evaluated("duration_fraction_order", `duration(this) <= duration("2ns")`, "String", `"0.00000000005000m"`, 0, "0.00000000005000m"),
+		evaluated("duration_fraction_cutoff", `duration(this) < duration("16ms")`, "String", `"0.016000000000000000000024s"`, 0, "0.016000000000000000000024s"),
+		evaluated("duration_uint64_sum", `duration(this) <= duration("0s")`, "String", `"9223372036854775808ns9223372036854775808ns"`, 0, "9223372036854775808ns9223372036854775808ns"),
 		evaluated("timestamp_add_overflow", `this + duration("1s") > this`, "Cel.Timestamp", "(Cel.Timestamp.mk 253402300799 0)", 0, time.Unix(253402300799, 0).UTC()),
 		evaluated("timestamp_sub_duration_overflow", `this - timestamp("0001-01-01T00:00:00Z") > duration("0s")`, "Cel.Timestamp", "(Cel.Timestamp.mk 253402300799 0)", 0, time.Unix(253402300799, 0).UTC()),
 		evaluated("duration_add_overflow", `this + duration("1ns") > this`, "Cel.Duration", "(Cel.Duration.mk 9223372036 854775807)", 0, time.Duration(math.MaxInt64)),
-		evaluated("duration_negate_overflow", `-this > duration("0s")`, "Cel.Duration", "(Cel.Duration.mk (-9223372036) (-854775808))", 0, time.Duration(math.MinInt64)),
+		evaluated("duration_sub_overflow", `duration("0s") - this > duration("0s")`, "Cel.Duration", "(Cel.Duration.mk (-9223372036) (-854775808))", 0, time.Duration(math.MinInt64)),
+	}
+	// An unselected error must not affect the null branch. Negating equality
+	// distinguishes a selected CEL error from an ordinary false result.
+	for _, tc := range []struct{ name, term string }{
+		{"null_double", "double('bad')"},
+		{"null_division", "1 / 0"},
+		{"null_int", "int('bad')"},
+	} {
+		expr := "(this == 0u ? dyn(null) : dyn(" + tc.term + "))"
+		samples = append(samples,
+			evaluated(tc.name+"_ne_skip", expr+" != null", "UInt64", "0", celtolean.PathUInt64, uint64(0)),
+			evaluated(tc.name+"_ne_error", expr+" != null", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+			evaluated(tc.name+"_eq_skip", expr+" == null", "UInt64", "0", celtolean.PathUInt64, uint64(0)),
+			evaluated(tc.name+"_eq_error", expr+" == null", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+			evaluated(tc.name+"_negated_eq_error", "!("+expr+" == null)", "UInt64", "1", celtolean.PathUInt64, uint64(1)),
+		)
 	}
 	fmt.Println("import Std\nimport Protovalidate.Cel\n\nset_option linter.unusedVariables false\n\nnamespace SemanticCorpus")
-	fmt.Println("inductive EnumValue where\n  | known\n  | unknown (value : Int32)\n  deriving BEq\ndef EnumValue.toInt32 : EnumValue → Int32\n  | .known => 1\n  | .unknown value => value\n")
+	fmt.Print("inductive EnumValue where\n  | known\n  | unknown (value : Int32)\n  deriving BEq\ndef EnumValue.toInt32 : EnumValue → Int32\n  | .known => 1\n  | .unknown value => value\n\n")
+	fmt.Print(`structure Inner where
+  qty : UInt32
+  deriving Inhabited
+structure Row (α : Type) where
+  count : α
+  inner : Option Inner
+def Row.innerD (row : Row α) : Inner := row.inner.getD default
+structure Batch (α : Type) where
+  tag : String
+  rows : Array (Row α)
+
+`)
 	for _, s := range samples {
-		opts := celtolean.Options{}
-		if s.domain != 0 {
-			opts.PathAttrs = map[string]celtolean.PathAttr{"": s.domain}
-		}
-		for _, element := range []struct {
-			carrier string
-			attr    celtolean.PathAttr
-		}{{"Array Float", celtolean.PathDouble}, {"Array Int64", celtolean.PathInt64},
-			{"Array Int32", celtolean.PathInt32}, {"Array EnumValue", celtolean.PathEnumInt}} {
-			if s.leanType == element.carrier {
-				if opts.PathAttrs == nil {
-					opts.PathAttrs = map[string]celtolean.PathAttr{}
-				}
-				opts.PathAttrs[celtolean.IterElem("")] = element.attr
-				opts.PathAttrs[celtolean.IndexElem("")] = element.attr
+		opts := celtolean.Options{PathAttrs: celtolean.PathAttrsForLeanType(s.leanType, s.domain)}
+		if s.leanType == "Batch UInt32" || s.leanType == "Batch Int32" {
+			opts.PathAttrs = map[string]celtolean.PathAttr{
+				"": celtolean.PathMessage, "tag": celtolean.PathString, "rows[]": celtolean.PathMessage,
+				"rows[*]": celtolean.PathMessage, "rows[*].count": s.domain,
+				"rows[*].inner": celtolean.PathMessage, "rows[*].inner.qty": celtolean.PathUInt32,
 			}
 		}
 		got, err := celtolean.Translate(s.expression, opts)
@@ -191,7 +361,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, s.name, err)
 			os.Exit(1)
 		}
-		fmt.Printf("def %s (x : %s) : Bool := decide (%s)\n", s.name, s.leanType, got.Lean)
+		fmt.Printf("def %s (%s : %s) : Bool := decide (%s)\n", s.name, got.Var, s.leanType, got.Lean)
 	}
 	decimalBits := []uint64{0, 1, 2, 1<<52 - 1, 1 << 52, 1<<52 + 1, 1 << 63, 1<<63 + 1,
 		0x7fefffffffffffff, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000001}
@@ -234,9 +404,16 @@ func main() {
 		}
 		fmt.Println("\n]")
 	}
+	// Bound the depth of each generated do block as the corpus grows.
+	for start := 0; start < len(samples); start += 64 {
+		fmt.Printf("\ndef checkSamples%d : IO Unit := do\n", start/64)
+		for _, s := range samples[start:min(start+64, len(samples))] {
+			fmt.Printf("  unless %s %s == %t do\n    throw (IO.userError %s)\n", s.name, s.leanValue, s.want == types.True, celtolean.LeanString(s.name))
+		}
+	}
 	fmt.Println("\nend SemanticCorpus\n\ndef main : IO Unit := do")
-	for _, s := range samples {
-		fmt.Printf("  unless SemanticCorpus.%s %s == %t do\n    throw (IO.userError %s)\n", s.name, s.leanValue, s.want == types.True, celtolean.LeanString(s.name))
+	for start := 0; start < len(samples); start += 64 {
+		fmt.Printf("  SemanticCorpus.checkSamples%d\n", start/64)
 	}
 	for start := 0; start < len(decimalBits); start += 64 {
 		fmt.Printf("  for (bits, expected) in SemanticCorpus.decimalCases%d do\n", start/64)

@@ -400,3 +400,116 @@ func TestInvalidMethodAuthorizationRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicRPCRequiresImportedValidation(t *testing.T) {
+	for _, shape := range []struct {
+		name           string
+		client, server bool
+	}{
+		{"Unary", false, false}, {"Watch", false, true},
+		{"Upload", true, false}, {"Exchange", true, true},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			request := externalInputAuthzTestRequest(t, true).Request
+			file, service := request.ProtoFile[1], request.ProtoFile[2]
+			file.Name = proto.String("examples/common/money.proto")
+			file.Package = proto.String("common.v1")
+			file.MessageType[0].Name = proto.String("Money")
+			service.Dependency[1] = file.GetName()
+			svc := service.Service[0]
+			// Keep a protected sibling to generate the validated service API.
+			svc.Method[0].InputType = proto.String(".example.v1.Response")
+			svc.Method = append(svc.Method, &descriptorpb.MethodDescriptorProto{
+				Name: proto.String(shape.name), InputType: proto.String(".common.v1.Money"),
+				OutputType:      proto.String(".example.v1.Response"),
+				ClientStreaming: proto.Bool(shape.client), ServerStreaming: proto.Bool(shape.server),
+			})
+			cfg := Config{Prefix: "ExampleValid", BasePrefix: "ExampleLean", GenerateGRPC: true}
+			gen, err := (protogen.Options{}).New(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Generate(gen, cfg); err == nil || !strings.Contains(err.Error(), shape.name) ||
+				!strings.Contains(err.Error(), "examples/common/money.proto") || !strings.Contains(err.Error(), "valid_deps") {
+				t.Fatalf("missing imported request validator: got %v", err)
+			}
+			cfg.DepModules = map[string]DepModule{file.GetName(): {Base: "MoneyLean", Valid: "MoneyValid"}}
+			gen, err = (protogen.Options{}).New(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Generate(gen, cfg); err != nil {
+				t.Fatal(err)
+			}
+			want := "Authz.validateRequest _root_.common.v1.Valid.Money.validate"
+			if shape.client {
+				want = "request.mapM (_root_.Protovalidate." + want
+			}
+			if output := gen.Response().File[0].GetContent(); !strings.Contains(output, want) {
+				t.Fatalf("expected %q for covered RPC, got:\n%s", want, output)
+			}
+		})
+	}
+}
+
+func TestPublicOnlyStreamRequiresImportedChildValidation(t *testing.T) {
+	req := localInputWithExternalConstrainedChildRequest(t).Request
+	method := req.ProtoFile[2].Service[0].Method[0]
+	method.Options = nil
+	method.ClientStreaming = proto.Bool(true)
+	gen, err := (protogen.Options{}).New(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleLean", GenerateGRPC: true})
+	if err == nil || !strings.Contains(err.Error(), "external/child.proto") || !strings.Contains(err.Error(), "valid_deps") {
+		t.Fatalf("expected missing validation for the imported child of a public stream input, got %v", err)
+	}
+}
+
+func TestBooleanPredicatesAndShorthandIDs(t *testing.T) {
+	request := authzTestRequest(t, nil, false, false).Request
+	message := request.ProtoFile[1].MessageType[0]
+	message.Field = []*descriptorpb.FieldDescriptorProto{
+		{Name: proto.String("enabled"), Number: proto.Int32(1), Type: descriptorpb.FieldDescriptorProto_TYPE_BOOL.Enum()},
+		{Name: proto.String("disabled"), Number: proto.Int32(2), Type: descriptorpb.FieldDescriptorProto_TYPE_BOOL.Enum()},
+		{Name: proto.String("ready"), Number: proto.Int32(3), Type: descriptorpb.FieldDescriptorProto_TYPE_BOOL.Enum(), Options: &descriptorpb.FieldOptions{}},
+	}
+	message.NestedType = nil
+	message.Options = &descriptorpb.MessageOptions{}
+	proto.SetExtension(message.Options, validatepb.E_Message, validatepb.MessageRules_builder{
+		CelExpression: []string{"this.enabled", "!this.disabled"},
+	}.Build())
+	proto.SetExtension(message.Field[2].Options, validatepb.E_Field, validatepb.FieldRules_builder{
+		CelExpression: []string{"this"},
+	}.Build())
+	gen, err := (protogen.Options{}).New(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleLean"}); err != nil {
+		t.Fatal(err)
+	}
+	output := gen.Response().File[0].GetContent()
+	for _, expression := range []string{"this.enabled", "!this.disabled", "this"} {
+		if !strings.Contains(output, `ruleId := "`+expression+`"`) {
+			t.Errorf("missing shorthand rule ID %q", expression)
+		}
+	}
+}
+
+func TestValidatorRejectsFreeNow(t *testing.T) {
+	request := authzTestRequest(t, nil, false, false).Request
+	message := request.ProtoFile[1].MessageType[0]
+	message.Options = &descriptorpb.MessageOptions{}
+	proto.SetExtension(message.Options, validatepb.E_Message, validatepb.MessageRules_builder{
+		CelExpression: []string{`now < timestamp("2000-01-01T00:00:00Z")`},
+	}.Build())
+	gen, err := (protogen.Options{}).New(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleLean"}); err == nil || !strings.Contains(err.Error(), "now") {
+		t.Fatalf("expected generation to reject a free clock reference, got %v", err)
+	}
+}

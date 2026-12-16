@@ -8,11 +8,10 @@
 //   - Parsing uses the official cel-go parser with macro expansion disabled,
 //     so `l.all(i, p)` arrives as an ordinary call and can be rendered as the
 //     idiomatic `∀ i ∈ l, p` rather than a comprehension loop.
-//   - Translation is purely syntactic: no FieldDescriptor or type information
-//     is consumed. Numeric literals are left polymorphic, functions are mapped
-//     to dot-notation (resolved by Lean against the field's actual type), and
-//     ill-typed CEL (e.g. wrong field names) surfaces as a Lean compile error
-//     in the generated code rather than a translation error.
+//   - Callers can supply descriptor-derived path attributes. They determine
+//     Boolean predicates, enum views and numeric widening. Where the CEL
+//     expression fixes a numeric type independently of a field, the translator
+//     preserves it explicitly instead of relying on Lean numeral defaults.
 //   - The emitted proposition is compositional at CEL granularity: CEL
 //     operators map to the corresponding Lean connectives/relations, and CEL
 //     library calls map to the equivalent Lean function on the base type
@@ -28,6 +27,7 @@
 package celtolean
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -52,6 +52,10 @@ type Options struct {
 	// checked against a message binding) is fixed; comprehension variables
 	// that would capture its root identifier are renamed instead.
 	Var string
+
+	// FixedVar keeps a binder supplied by the surrounding declaration.
+	// Comprehension variables that would capture it are renamed instead.
+	FixedVar bool
 
 	// ThisFields switches to message/struct-field mode: `this` may only occur
 	// as the operand of a field selection (or has(this.f)), and `this.f` is
@@ -86,6 +90,11 @@ type Options struct {
 	// `this.all(o, o.qty > 5)` on a repeated message field asks for
 	// `"[].qty"`.
 	PathAttrs map[string]PathAttr
+
+	// MessageTypes gives the fully qualified protobuf type names for
+	// message-valued paths, including repeated elements and map values.
+	// Distinct message types cannot inhabit a single Lean conditional.
+	MessageTypes map[string]string
 }
 
 // IterElem builds the PathAttrs key for the value a comprehension over `path`
@@ -117,6 +126,16 @@ const (
 	PathFloat  // float  (Lean Float32)
 	PathDouble // double (Lean Float)
 	PathMessage
+	PathBool  // bool (Lean Bool, usable directly as a predicate)
+	PathList  // Lean List, normalized to the Array used for CEL literals
+	PathArray // repeated field, including elements without a scalar attribute
+	PathString
+	PathBytes
+	PathMessageField // generated Option field whose message has explicit structure defaults
+	PathOption       // Lean Option, distinct from a protobuf value-or-default view
+	pathNull         // CEL null literal, including through dyn()
+	PathDuration     // Cel.Duration (google.protobuf.Duration)
+	PathTimestamp    // Cel.Timestamp (google.protobuf.Timestamp)
 )
 
 // ThisField describes how a message field is reachable in ThisFields mode.
@@ -153,7 +172,7 @@ type Result struct {
 	// the runtime engine would not accept it.
 	Regexes []string `json:"regexes,omitempty"`
 	// Warnings notes semantic caveats of the translation (presence semantics
-	// of has(), time-dependence of now, placeholder timestamp types, ...).
+	// of has(), unresolved free identifiers, ...).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -163,6 +182,22 @@ func Translate(cel string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newTranslator(root, opts, "").translate(root, cel)
+}
+
+// Substitutions can be entire Lean expressions, such as a match over an
+// optional field. Reserve every identifier they mention for both comprehension
+// binders and guard hypotheses. CEL identifiers use only ASCII letters, digits
+// and underscores, so this conservative tokenization also covers «quoted» names.
+func reserveNames(names map[string]bool, expression string) {
+	for _, name := range strings.FieldsFunc(expression, func(r rune) bool {
+		return !(r == '_' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9')
+	}) {
+		names[name] = true
+	}
+}
+
+func newTranslator(root ast.Expr, opts Options, evaluationTimestamp string) *translator {
 	used := map[string]bool{}
 	collectIdents(root, used)
 
@@ -170,21 +205,44 @@ func Translate(cel string, opts Options) (*Result, error) {
 	if varName == "" {
 		varName = "x"
 	}
-	if !strings.Contains(varName, ".") {
+	if !opts.FixedVar && !strings.Contains(varName, ".") {
 		// Renameable binder: dodge every identifier in the expression.
 		varName = freshName(varName, used)
 	}
-	t := &translator{
-		varName:    varName,
-		varRoot:    strings.SplitN(varName, ".", 2)[0],
-		thisFields: opts.ThisFields,
-		pathFields: opts.PathFields,
-		pathAttrs:  opts.PathAttrs,
-		used:       used,
-		bound:      map[string][]binding{},
-		warned:     map[string]bool{},
-		regexes:    map[string]bool{},
+	ambient := map[string]bool{
+		"this": true, "rules": true, "request": true, "principal": true, "_": true,
+		// These occur in generated Lean even when absent from substitutions.
+		"Cel": true, "Std": true, "Int": true, "Array": true, "Int64": true, "UInt64": true, "Float": true, "ByteArray": true,
+		"decide": true, "True": true, "False": true, "some": true, "none": true,
 	}
+	reserveNames(ambient, varName)
+	reserveNames(ambient, evaluationTimestamp)
+	for _, fields := range []map[string]ThisField{opts.ThisFields, opts.PathFields} {
+		for _, field := range fields {
+			reserveNames(ambient, field.Text)
+			reserveNames(ambient, field.Has)
+		}
+	}
+	for name := range ambient {
+		used[name] = true
+	}
+	analysis := analyzePaths(root)
+	return &translator{
+		varName:             varName,
+		evaluationTimestamp: evaluationTimestamp,
+		ambient:             ambient,
+		thisFields:          opts.ThisFields,
+		pathFields:          opts.PathFields,
+		pathTypes:           descriptorTypes(opts.PathAttrs, opts.MessageTypes, analysis.paths),
+		origins:             analysis.byID,
+		used:                used,
+		bound:               map[string][]binding{},
+		warned:              map[string]bool{},
+		regexes:             map[string]bool{},
+	}
+}
+
+func (t *translator) translate(root ast.Expr, cel string) (*Result, error) {
 	p, err := t.expr(root)
 	if err != nil {
 		return nil, err
@@ -273,15 +331,21 @@ func collectIdents(e ast.Expr, out map[string]bool) {
 }
 
 type translator struct {
-	varName    string
-	varRoot    string               // first component of varName (capture avoidance)
-	thisFields map[string]ThisField // non-nil: message/struct-field mode
-	pathFields map[string]ThisField // exact deeper-path CEL value/presence views
-	pathAttrs  map[string]PathAttr  // proto typing knowledge for `this` paths
-	used       map[string]bool      // identifiers occurring in the expression
-	// bound maps a CEL comprehension variable in scope to the Lean name it is
-	// emitted as (renamed when it would capture varRoot) and the PathAttrs
-	// path of the value it ranges over; a stack per name handles shadowing.
+	varName             string
+	evaluationTimestamp string               // available only for certificates with an explicit clock observation
+	ambient             map[string]bool      // identifiers in the surrounding Lean context
+	thisFields          map[string]ThisField // non-nil: message/struct-field mode
+	pathFields          map[string]ThisField // exact deeper-path CEL value/presence views
+	pathTypes           map[string]*valueType
+	origins             map[int64]valueType
+	// Certify reuses the types inferred during translation, including those
+	// of computed receivers which have no descriptor path.
+	exprTypes map[int64]valueType
+	// Null tests can discard values. Check their entire subtree before
+	// a parent can hide an unresolved operand behind a known result type.
+	comparingNull bool
+	used          map[string]bool // ambient, source and freshly allocated identifiers
+	// A stack per comprehension variable handles shadowing.
 	bound    map[string][]binding
 	warnings []string
 	warned   map[string]bool
@@ -317,7 +381,7 @@ func (t *translator) closeGuards(p piece) piece {
 		text := t.liftProp(branch).text
 		for i := len(branch.guards) - 1; i >= 0; i-- {
 			g := branch.guards[i]
-			text = "if " + g.hyp + " : " + g.cond + " then " + text + " else False"
+			text = g.wrap(text, "False")
 		}
 		return piece{text: "(" + text + ")", prec: precAtom, kind: kProp}
 	}
@@ -371,23 +435,54 @@ func (t *translator) liftProp(p piece) piece {
 	return p
 }
 
-// boolify adapts a fragment for a position that requires a Bool (predicate
-// bodies of countP/filter). Props are wrapped in decide (all emitted atoms
-// are Decidable).
+// boolify materializes Boolean values for strict contexts such as collection
+// elements, countP and filter. A fallible predicate must produce either true
+// or false before decide can safely turn its truth condition into a Bool.
+// Non-Boolean values pass through unchanged.
 func (t *translator) boolify(p piece) piece {
 	if p.falsehood != nil {
 		p = t.closeGuards(p)
 		defined := t.binary(opOr, p, t.falseBranch(p))
-		p.guards = []guard{t.newGuard(defined.text)}
+		p.guards = []guard{t.newGuard(defined.at(precAnd + 1))}
 		p.falsehood = nil
 	}
 	if p.kind == kProp {
-		return piece{text: "decide " + p.at(precApp+1), prec: precApp, kind: kBool, guards: p.guards}
+		p.text, p.prec, p.kind = "decide "+p.at(precApp+1), precApp, kBool
+		p.scalar = PathBool
 	}
 	return p
 }
 
 func (t *translator) expr(e ast.Expr) (piece, error) {
+	return t.exprIn(e, valueOperand)
+}
+
+type exprUse int
+
+const (
+	valueOperand   exprUse = iota
+	selectReceiver         // a sparse descriptor may only type the selected field
+	nullOperand            // also permits a conditional with a literal null arm
+)
+
+func (t *translator) exprIn(e ast.Expr, use exprUse) (piece, error) {
+	p, err := t.render(e, use)
+	if err != nil {
+		return piece{}, err
+	}
+	if p.kind == kBool || p.kind == kProp {
+		p.scalar = PathBool
+	}
+	if t.comparingNull && use == valueOperand && !p.resolved() && numericFamily(p) == "" {
+		return piece{}, errors.New("unsupported: unresolved operand type in a null comparison")
+	}
+	if t.exprTypes != nil {
+		t.exprTypes[e.ID()] = p.valueType
+	}
+	return p, nil
+}
+
+func (t *translator) render(e ast.Expr, use exprUse) (piece, error) {
 	switch e.Kind() {
 	case ast.LiteralKind:
 		return t.literal(e)
@@ -396,7 +491,7 @@ func (t *translator) expr(e ast.Expr) (piece, error) {
 	case ast.SelectKind:
 		return t.selectExpr(e.AsSelect(), false)
 	case ast.CallKind:
-		return t.call(e.AsCall())
+		return t.call(e.AsCall(), use)
 	case ast.ListKind:
 		return t.list(e.AsList())
 	case ast.MapKind:
@@ -432,14 +527,16 @@ func (t *translator) literal(e ast.Expr) (piece, error) {
 		return p, nil
 	case types.String:
 		p := atom(leanString(string(v)), kTerm)
+		p.scalar = PathString
 		p.noArithErr = true // string concat cannot error
 		return p, nil
 	case types.Bytes:
 		p := leanBytes([]byte(v))
+		p.scalar = PathBytes
 		p.noArithErr = true
 		return p, nil
 	case types.Null:
-		return atom("none", kTerm), nil
+		return atom("none", kTerm).typed(valueType{scalar: pathNull}), nil
 	default:
 		return piece{}, fmt.Errorf("unsupported literal %v", e.AsLiteral())
 	}
@@ -447,6 +544,11 @@ func (t *translator) literal(e ast.Expr) (piece, error) {
 
 func (t *translator) ident(name string) (piece, error) {
 	switch {
+	case len(t.bound[name]) > 0:
+		// A comprehension binder shadows any outer identifier, including
+		// `this` and `now`, and carries the element's descriptor typing.
+		b := t.bound[name][len(t.bound[name])-1]
+		return t.element(atom(leanIdent(b.lean), kTerm), b.typ, b.direct), nil
 	case name == "this":
 		if t.thisFields != nil {
 			return piece{}, errors.New("in message-field mode `this` may only appear as a field selection (this.field)")
@@ -460,18 +562,18 @@ func (t *translator) ident(name string) (piece, error) {
 		}
 		// Descriptor knowledge about `this` itself: the enum integer view and
 		// the numeric domain driving literal range checks / arithmetic width.
-		return t.applyPathAttr(p, "", true), nil
-	case len(t.bound[name]) > 0:
-		// A comprehension binder carries the descriptor typing of the element
-		// it ranges over, so literals it meets are range-checked and enum
-		// elements get their integer view just like a named field would.
-		b := t.bound[name][len(t.bound[name])-1]
-		return t.applyPathAttr(atom(leanIdent(b.lean), kTerm), b.path, b.known), nil
-	case name == "now":
-		t.warn("`now` maps to Cel.now: the refinement becomes evaluation-time dependent; " +
-			"consider keeping such constraints outside the subtype")
-		p := atom("Cel.now", kTerm)
+		if root := t.pathTypes[""]; root != nil {
+			p = p.typed(*root)
+		}
 		return p, nil
+	case name == "now" || name == ".now":
+		if t.evaluationTimestamp == "" {
+			return piece{}, errors.New("unsupported CEL identifier `now`: validators require an explicit evaluation timestamp")
+		}
+		if name == ".now" {
+			return piece{}, errors.New("the clock observation requires the unqualified CEL identifier `now`")
+		}
+		return atom(t.evaluationTimestamp, kTerm).typed(valueType{scalar: PathTimestamp}), nil
 	default:
 		t.warn(fmt.Sprintf("free identifier %q kept verbatim; it must resolve in the Lean context of the generated code", name))
 		return atom(leanIdent(name), kTerm), nil
@@ -480,59 +582,18 @@ func (t *translator) ident(name string) (piece, error) {
 
 // binding is a comprehension variable in scope.
 type binding struct {
-	lean  string // Lean name emitted for it
-	path  string // PathAttrs path of the value it ranges over
-	known bool   // whether that path is resolvable ("" is a valid path)
+	lean   string
+	typ    valueType
+	direct bool
 }
 
-// celPath renders the PathAttrs path of a value expression rooted at `this`
-// ("" for `this` itself); ok is false for other shapes. `lookup` resolves a
-// comprehension variable to the path of the value it ranges over, so paths
-// reach through binders (`this.all(o, o.qty)` → `[].qty`); pass nil for a
-// binder-free reading.
-func celPath(e ast.Expr, lookup func(string) (string, bool)) (string, bool) {
-	switch e.Kind() {
-	case ast.IdentKind:
-		name := e.AsIdent()
-		if lookup != nil {
-			if p, ok := lookup(name); ok {
-				return p, true
-			}
-		}
-		if name == "this" {
-			return "", true
-		}
-	case ast.SelectKind:
-		s := e.AsSelect()
-		if p, ok := celPath(s.Operand(), lookup); ok {
-			if p == "" {
-				return s.FieldName(), true
-			}
-			return p + "." + s.FieldName(), true
-		}
-	case ast.CallKind:
-		c := e.AsCall()
-		if !c.IsMemberFunction() && c.FunctionName() == operators.Index && len(c.Args()) == 2 {
-			if p, ok := celPath(c.Args()[0], lookup); ok {
-				return IndexElem(p), true
-			}
-		}
-	}
-	return "", false
+func (t *translator) isThisField(sel ast.SelectExpr) bool {
+	return t.thisFields != nil && len(t.bound["this"]) == 0 &&
+		sel.Operand().Kind() == ast.IdentKind && sel.Operand().AsIdent() == "this"
 }
 
-// bindingPath resolves a comprehension variable in the translator's scope.
-func (t *translator) bindingPath(name string) (string, bool) {
-	if st := t.bound[name]; len(st) > 0 {
-		b := st[len(st)-1]
-		return b.path, b.known
-	}
-	return "", false
-}
-
-// pathOf is celPath in the translator's binder scope.
 func (t *translator) pathOf(e ast.Expr) (string, bool) {
-	return celPath(e, t.bindingPath)
+	return t.origins[e.ID()].directPath()
 }
 
 // selectExpr renders a field selection. deeper marks selections whose result
@@ -542,36 +603,19 @@ func (t *translator) pathOf(e ast.Expr) (string, bool) {
 // select the getter — giving chains CEL's default-instance traversal
 // semantics (`this.a.b.c` → `x.aD.bD.c`).
 func (t *translator) selectExpr(sel ast.SelectExpr, deeper bool) (piece, error) {
-	operandPath, onPath := t.pathOf(sel.Operand())
-	ownPath := ""
-	if onPath {
-		if operandPath == "" {
-			ownPath = sel.FieldName()
-		} else {
-			ownPath = operandPath + "." + sel.FieldName()
-		}
-	}
+	source := t.origins[sel.Operand().ID()].field(sel.FieldName())
+	ownPath, direct := source.directPath()
+	typ := t.originType(source)
 
-	// Map selection sugar: `m.key` on a map-typed operand is CEL for
-	// `m['key']` — emit guarded indexing (a missing key is a CEL error).
-	if onPath && t.pathAttrs[operandPath] == PathMapSelect {
-		op, err := t.selectOperand(sel, false)
-		if err != nil {
-			return piece{}, err
-		}
-		p := t.guardedIndex(op, leanString(sel.FieldName()))
-		return t.applyPathAttr(p, ownPath, onPath), nil
-	}
-	if mapped, ok := t.pathFields[ownPath]; onPath && ok {
+	if mapped, ok := t.pathFields[ownPath]; direct && ok {
 		if mapped.Text == "" {
 			return piece{}, fmt.Errorf("path this.%s has no direct Lean value view", ownPath)
 		}
-		p := piece{text: mapped.Text, prec: precAtom, kind: kTerm}
-		return t.applyPathAttr(p, ownPath, true), nil
+		return atom(mapped.Text, kTerm).typed(typ), nil
 	}
 
 	var p piece
-	if t.thisFields != nil && sel.Operand().Kind() == ast.IdentKind && sel.Operand().AsIdent() == "this" {
+	if t.isThisField(sel) {
 		// Head of a message-rule path: the mapped text is already the field's
 		// base-typed CEL value, so no getter applies regardless of depth.
 		mapped, ok := t.thisFields[sel.FieldName()]
@@ -581,19 +625,20 @@ func (t *translator) selectExpr(sel ast.SelectExpr, deeper bool) (piece, error) 
 		if mapped.Text == "" {
 			return piece{}, fmt.Errorf("message rule accesses the value of field %q, which has no direct Lean counterpart (oneof member); only has(this.%s) is supported", sel.FieldName(), sel.FieldName())
 		}
-		p = piece{text: mapped.Text, prec: precAtom, kind: kTerm}
+		p = atom(mapped.Text, kTerm)
 	} else {
-		op, err := t.selectOperand(sel, true)
+		op, err := t.selectOperand(sel)
 		if err != nil {
 			return piece{}, err
 		}
-		field := sel.FieldName()
-		if deeper || (onPath && t.pathAttrs[ownPath] == PathMessage) {
-			field += "D"
+		// A computed map has no descriptor path. Select its value in the
+		// same way as explicit indexing, including the missing-key guard.
+		if op.key != nil {
+			return t.guardedIndex(op, atom(leanString(sel.FieldName()), kTerm), source.direct), nil
 		}
-		p = piece{text: op.at(precApp+1) + "." + leanIdent(field), prec: precAtom, kind: kTerm, guards: op.guards}
+		p = piece{text: typ.fieldGetter(op.at(precApp+1), sel.FieldName(), deeper), prec: precAtom, kind: kTerm, guards: op.guards}
 	}
-	p = t.applyPathAttr(p, ownPath, onPath)
+	p = t.element(p, typ, direct)
 	if sel.IsTestOnly() {
 		// Unreachable with macros disabled, but translate faithfully.
 		return t.presence(p), nil
@@ -603,47 +648,102 @@ func (t *translator) selectExpr(sel ast.SelectExpr, deeper bool) (piece, error) 
 
 // selectOperand translates the operand of a field selection (recursing with
 // the intermediate-hop getter convention when it is itself a selection).
-func (t *translator) selectOperand(sel ast.SelectExpr, deeper bool) (piece, error) {
-	if sel.Operand().Kind() == ast.SelectKind {
-		return t.selectExpr(sel.Operand().AsSelect(), deeper)
+func (t *translator) selectOperand(sel ast.SelectExpr) (piece, error) {
+	var p piece
+	var err error
+	switch sel.Operand().Kind() {
+	case ast.SelectKind:
+		p, err = t.selectExpr(sel.Operand().AsSelect(), true)
+		if t.exprTypes != nil {
+			t.exprTypes[sel.Operand().ID()] = p.valueType
+		}
+	case ast.IdentKind:
+		p, err = t.exprIn(sel.Operand(), selectReceiver)
+	default:
+		p, err = t.expr(sel.Operand())
 	}
-	return t.expr(sel.Operand())
+	if err != nil {
+		return piece{}, err
+	}
+	// Check the receiver before a field read or has() can hide it. Sparse
+	// descriptors may type only the selected field of a message.
+	if p.key != nil {
+		if p.key.scalar != PathString {
+			return piece{}, errors.New("CEL field selection requires a string map key")
+		}
+	} else if p.scalar != PathMessage && p.scalar != PathMessageField {
+		if typ := cmp.Or(numericFamily(p), p.carrier()); typ != "" {
+			return piece{}, fmt.Errorf("CEL field selection requires a message or string-keyed map, got %s", typ)
+		}
+	}
+	return p, nil
 }
 
-// applyPathAttr rewrites a rendered path value per its proto-derived
-// attribute: the enum integer view, and the numeric domain (attached to the
-// fragment, not rendered) that literal range checking and arithmetic widening
-// consume. known is false when the fragment is not a `this`-rooted path.
-func (t *translator) applyPathAttr(p piece, path string, known bool) piece {
-	if !known {
-		return p
+// Field reads use the checked descriptor types of all possible receivers.
+// No path substitution is safe for a computed receiver: keep the actual
+// expression (including any guards) and project its stored field.
+func (t *translator) originType(o valueType) valueType {
+	var typ valueType
+	for _, path := range o.paths {
+		if v := t.pathTypes[path]; v != nil {
+			typ = mergeTypes(typ, *v)
+		}
 	}
-	attr, ok := t.pathAttrs[path]
-	if !ok {
-		return p
+	return typ
+}
+
+func (typ valueType) fieldGetter(receiver, name string, deeper bool) string {
+	// grpc-lean's partial getters and Inhabited defaults are opaque to
+	// the kernel. The generated structure's field defaults are transparent.
+	if typ.scalar == PathMessageField {
+		return "(" + receiver + "." + leanIdent(name) + ".getD {})"
 	}
-	if attr == PathEnumInt {
-		p = piece{text: p.at(precApp+1) + ".toInt32", prec: precAtom, kind: kTerm, guards: p.guards}
+	if (deeper && typ.key == nil) || typ.isMessage() {
+		name += "D"
 	}
-	if d := attr.domain(); d != nil {
-		p.dom = d
-	}
-	return p
+	return receiver + "." + leanIdent(name)
 }
 
 // guardedIndex renders indexing with CEL's error semantics: the element via
 // `getElem?`/`Option.get` under a pending isSome guard, so an out-of-range
 // index or missing key falsifies the enclosing guarded proposition.
-func (t *translator) guardedIndex(recv piece, idxText string) piece {
-	optText := "(" + recv.at(precApp+1) + "[" + idxText + "]?)"
-	g := t.newGuard(optText + ".isSome")
-	g.dependent = true
-	return piece{
-		text:   optText + ".get " + g.hyp,
-		prec:   precApp,
-		kind:   kTerm,
-		guards: append(append([]guard{}, recv.guards...), g),
+func (t *translator) guardedIndex(recv, idx piece, direct bool) piece {
+	// Change signedness only inside the successful conversion branch. The
+	// narrower protobuf lookup then independently checks its storage width.
+	key := idx
+	check := ""
+	if recv.key != nil && recv.key.dom != nil && idx.dom != nil && recv.key.dom.unsigned != idx.dom.unsigned {
+		conversion := "Cel.toInt"
+		if recv.key.dom.unsigned {
+			conversion = "Cel.toUInt"
+		}
+		check = conversion + "Ok " + idx.at(precApp+1)
+		key.text, key.prec = conversion+" "+idx.at(precApp+1), precApp
 	}
+	optText := "(" + recv.at(precApp+1) + "[" + key.text + "]?)"
+	if recv.key != nil && (recv.key.dom == domI32 || recv.key.dom == domU32) {
+		optText = "(Cel.lookup" + recv.key.dom.lean + "? " + recv.at(precApp+1) + " " + key.at(precApp+1) + ")"
+	}
+	if check != "" {
+		optText = "(if " + check + " then " + optText + " else none)"
+	}
+	p := t.requireSome(optText, mergeGuards(recv, idx), recv.indexed().elem != nil || recv.prec < precApp)
+	return t.element(p, recv.indexed(), direct)
+}
+
+// Repeating a computed collection in the guard and the dependent get can
+// exhaust Lean's elaborator. Bind such intermediate results once.
+func (t *translator) requireSome(optText string, guards []guard, share bool) piece {
+	prefix := ""
+	if share {
+		name := freshName("lookup", t.used)
+		t.used[name] = true
+		prefix = "let " + name + " := " + optText + "; "
+		optText = name
+	}
+	g := t.newGuard(optText + ".isSome")
+	g.prefix, g.dependent = prefix, true
+	return piece{text: optText + ".get " + g.hyp, prec: precApp, kind: kTerm, guards: append(guards, g)}
 }
 
 func (t *translator) presence(fieldSel piece) piece {
@@ -652,17 +752,32 @@ func (t *translator) presence(fieldSel piece) piece {
 	return piece{text: fieldSel.at(precApp+1) + ".isSome", prec: precAtom, kind: kBool, guards: fieldSel.guards}
 }
 
+// At a homogeneous collection boundary settle each value's type before Lean
+// can infer it from its siblings, including nested arrays of protobuf scalars.
+func (t *translator) collectionValue(p piece) piece {
+	return t.normalize(t.numericValue(t.boolify(p)))
+}
+
+// Collection literals retain their CEL types even when a protobuf field is
+// on the other side. In particular, Lean must never infer UInt32 for a CEL
+// uint literal just because the expression compares it with a repeated field.
 func (t *translator) list(l ast.ListExpr) (piece, error) {
 	// Emit Array literals: grpc-lean maps repeated fields to Array, so
 	// list-typed comparisons and memberships line up.
 	parts := make([]string, 0, len(l.Elements()))
 	var guards []guard
 	var nums []*constNum
+	elem := valueType{open: true}
 	for _, el := range l.Elements() {
 		p, err := t.expr(el)
 		if err != nil {
 			return piece{}, err
 		}
+		p = t.collectionValue(p)
+		if err := checkCarriers("list", elem, p.valueType); err != nil {
+			return piece{}, err
+		}
+		elem = mergeTypes(elem, p.valueType)
 		parts = append(parts, p.text)
 		guards = append(guards, p.guards...)
 		if p.num != nil {
@@ -672,14 +787,24 @@ func (t *translator) list(l ast.ListExpr) (piece, error) {
 	out := atom("#["+strings.Join(parts, ", ")+"]", kTerm)
 	out.guards = guards
 	out.nums = nums
+	out.valueType = arrayOf(elem)
 	out.noArithErr = true // list concatenation cannot error
 	return out, nil
+}
+
+// Check each key before combining entries or reducing a null comparison.
+func checkMapKey(key valueType) error {
+	if key.scalar == PathBool || key.scalar == PathString || key.dom != nil && !key.dom.float {
+		return nil
+	}
+	return fmt.Errorf("CEL map key must be bool, int, uint, or string, got %s", cmp.Or(key.carrier(), "unknown"))
 }
 
 func (t *translator) mapLit(m ast.MapExpr) (piece, error) {
 	parts := make([]string, 0, len(m.Entries()))
 	var guards []guard
 	var keyNums []*constNum
+	key, value := valueType{open: true}, valueType{open: true}
 	for _, entry := range m.Entries() {
 		me := entry.AsMapEntry()
 		k, err := t.expr(me.Key())
@@ -690,6 +815,17 @@ func (t *translator) mapLit(m ast.MapExpr) (piece, error) {
 		if err != nil {
 			return piece{}, err
 		}
+		k, v = t.collectionValue(k), t.collectionValue(v)
+		if err := checkMapKey(k.valueType); err != nil {
+			return piece{}, err
+		}
+		if err := checkCarriers("map key", key, k.valueType); err != nil {
+			return piece{}, err
+		}
+		if err := checkCarriers("map value", value, v.valueType); err != nil {
+			return piece{}, err
+		}
+		key, value = mergeTypes(key, k.valueType), mergeTypes(value, v.valueType)
 		parts = append(parts, "("+k.text+", "+v.text+")")
 		guards = append(guards, k.guards...)
 		guards = append(guards, v.guards...)
@@ -705,6 +841,7 @@ func (t *translator) mapLit(m ast.MapExpr) (piece, error) {
 		kind:       kTerm,
 		guards:     guards,
 		nums:       keyNums,
+		valueType:  mapOf(key, value),
 		noArithErr: true,
 	}, nil
 }
@@ -780,6 +917,9 @@ func (t *translator) logicalChain(fn string, op binOp, c ast.CallExpr) (piece, e
 		if err != nil {
 			return piece{}, err
 		}
+		if t.comparingNull && p.scalar != PathBool {
+			return piece{}, fmt.Errorf("CEL %s requires Bool operands", op.symbol)
+		}
 		p = t.closeGuards(p)
 		fallible = fallible || p.falsehood != nil
 		falseParts = append(falseParts, t.falseBranch(p).at(dual.leftMin))
@@ -794,11 +934,16 @@ func (t *translator) logicalChain(fn string, op binOp, c ast.CallExpr) (piece, e
 	return out, nil
 }
 
-func (t *translator) call(c ast.CallExpr) (piece, error) {
+func (t *translator) call(c ast.CallExpr, use exprUse) (piece, error) {
 	fn := c.FunctionName()
 	args := c.Args()
 
 	switch fn {
+	case "dyn":
+		if c.IsMemberFunction() || len(args) != 1 {
+			return piece{}, errors.New("dyn() requires one argument")
+		}
+		return t.exprIn(args[0], use)
 	case operators.LogicalAnd:
 		return t.logicalChain(fn, opAnd, c)
 	case operators.LogicalOr:
@@ -807,6 +952,9 @@ func (t *translator) call(c ast.CallExpr) (piece, error) {
 		p, err := t.expr(args[0])
 		if err != nil {
 			return piece{}, err
+		}
+		if p.scalar != PathBool {
+			return piece{}, errors.New("CEL logical not requires a Bool operand")
 		}
 		return t.booleanNot(p), nil
 	case operators.Negate:
@@ -836,12 +984,55 @@ func (t *translator) call(c ast.CallExpr) (piece, error) {
 	case operators.Index:
 		return t.index(args)
 	case operators.Conditional:
-		return t.conditional(args)
+		return t.conditional(args, use)
 	case operators.OptIndex, operators.OptSelect:
 		return piece{}, fmt.Errorf("unsupported: CEL optional syntax (%s)", fn)
 	}
 
 	return t.function(c)
+}
+
+// Check arithmetic and ordering before a null comparison can discard the
+// operation. A numeral (even under dyn) has a CEL family before it has a
+// Lean carrier. Keep its rendering unchanged for field-width range checks.
+// Time arithmetic is resolved separately by timeResult.
+func (t *translator) checkBinaryOverload(op binOp, l, r piece) error {
+	lf, rf := numericFamily(l), numericFamily(r)
+	left, right := cmp.Or(lf, l.carrier()), cmp.Or(rf, r.carrier())
+	unknown := left == "" || right == ""
+	if left == "" && right == "" {
+		return nil
+	}
+	ordered := op.result == kProp
+	if lf != "" && rf != "" && lf != rf {
+		if ordered {
+			return nil
+		}
+		return fmt.Errorf("CEL %s requires matching numeric types, got %s and %s", op.symbol, lf, rf)
+	}
+	if left == right || unknown {
+		if n := cmp.Or(lf, rf); n != "" && (op.symbol != "%" || n != "Float") {
+			return nil
+		}
+		switch cmp.Or(l.scalar, r.scalar) {
+		case PathString, PathBytes:
+			if ordered || op.symbol == "+" {
+				return nil
+			}
+		case PathBool:
+			if ordered {
+				return nil
+			}
+		case PathTimestamp, PathDuration:
+			if ordered || unknown && (op.symbol == "+" || op.symbol == "-") {
+				return nil
+			}
+		}
+		if op.symbol == "+" && (l.elem != nil || r.elem != nil) && l.key == nil && r.key == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("no matching overload for CEL %s with %s and %s", op.symbol, cmp.Or(left, "unknown"), cmp.Or(right, "unknown"))
 }
 
 func (t *translator) binaryArgs(op binOp, args []ast.Expr) (piece, error) {
@@ -853,6 +1044,12 @@ func (t *translator) binaryArgs(op binOp, args []ast.Expr) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
+	if err := t.checkBinaryOverload(op, l, r); err != nil {
+		return piece{}, err
+	}
+	// Ordering is strict, even when the result is only tested for null.
+	// Lean orders Bool values, not their truth propositions.
+	l, r = t.boolify(l), t.boolify(r)
 	// Descriptor-aware checks: a literal outside the typed operand's domain
 	// would silently wrap at elaboration, two proto integers of different
 	// widths only unify once the narrower one is lifted to CEL's width, and a
@@ -887,36 +1084,48 @@ func (t *translator) membership(args []ast.Expr) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
-	if err := t.checkLiterals(item, collection); err != nil {
+	if t.comparingNull && collection.elem == nil {
+		return piece{}, errors.New("CEL membership requires a list or map")
+	}
+	item = t.boolify(item)
+	right := atom("b", kTerm).typed(collection.iterated())
+	if collection.key != nil {
+		// Compare at CEL width so a protobuf int32 accepts an int literal.
+		// An untyped standalone path takes its type from the map.
+		key, lookup := t.widen(right).valueType, t.numericValue(item).valueType
+		if lookup.carrier() == "" {
+			lookup = key
+		}
+		if err := checkMapKey(lookup); err != nil {
+			return piece{}, err
+		}
+		if err := checkCarriers("map key", key, lookup); err != nil {
+			return piece{}, err
+		}
+	}
+	if err := t.checkLiterals(t.widenFloat(item), collection); err != nil {
 		return piece{}, err
 	}
-	if path, known := t.pathOf(args[1]); known && t.pathAttrs[IterElem(path)].domain() != nil && item.num != nil {
-		switch item.num.kind {
-		case constInt:
-			item.text, item.dom = "("+item.text+" : Int64)", domI64
-		case constUint:
-			item.text, item.dom = "("+item.text+" : UInt64)", domU64
-		case constDouble:
-			item.dom = domF64
-		}
-		item.prec = precAtom
+	if right.dom != nil && (item.num != nil || item.sizeTerm) {
+		item = t.numericValue(item)
 	}
-	left := piece{text: "a", prec: precAtom, kind: kTerm, dom: item.dom}
-	right := piece{text: "b", prec: precAtom, kind: kTerm}
-	if path, known := t.pathOf(args[1]); known {
-		attribute := t.pathAttrs[IterElem(path)]
-		right.dom = attribute.domain()
-		if attribute == PathEnumInt {
-			right.text += ".toInt32"
-		}
-	}
+	left := atom("a", kTerm).typed(item.valueType)
 	left, right = t.widenFloat(left), t.widenFloat(right)
 	comparison := ""
 	if mixed, ok := t.mixedComparison("equal", left, right); ok {
 		comparison = mixed.text
 	} else {
-		left, right = t.unifyWidth(left, right)
-		comparison = left.at(precApp+1) + " == " + right.at(precApp+1)
+		var compare string
+		if left.elem != nil || right.elem != nil {
+			left, right, compare = t.comparableCollections(left, right)
+		} else {
+			left, right = t.unifyWidth(left, right)
+		}
+		if compare == "" {
+			comparison = left.at(precApp+1) + " == " + right.at(precApp+1)
+		} else {
+			comparison = compare + " " + left.at(precApp+1) + " " + right.at(precApp+1)
+		}
 	}
 	return piece{text: "Cel.containsBy (fun a b => " + comparison + ") " + item.at(precApp+1) +
 		" (Cel.toList " + collection.at(precApp+1) + ")", prec: precApp, kind: kBool,
@@ -927,9 +1136,8 @@ func (t *translator) membership(args []ast.Expr) (piece, error) {
 // operands fold and range-check in Go; otherwise (okFn non-empty) a
 // Cel.addOk/subOk/mulOk guard is attached, so an evaluation that would
 // overflow in CEL falsifies the guarded proposition. Operands that cannot
-// produce arithmetic errors (string/bytes/list/map literals,
-// timestamp/duration constants, now) skip the guard — concatenation and the
-// time model are total. Division and modulo also check zero divisors and
+// produce arithmetic errors (string/bytes/list concatenation) skip the
+// guard. Division and modulo also check zero divisors and
 // signed overflow after widening to CEL's numeric domain.
 //
 // Widening: CEL performs *all* integer arithmetic at 64 bits, so a 32-bit
@@ -946,38 +1154,48 @@ func (t *translator) arith(op binOp, okFn string, args []ast.Expr) (piece, error
 	if err != nil {
 		return piece{}, err
 	}
-	l, r = t.widen(l), t.widen(r)
-	// A constant-only division needs an explicit CEL carrier: a guard and
-	// the value expression otherwise infer separate polymorphic numerals.
-	if (okFn == "divOk" || okFn == "modOk") && l.num != nil && r.num != nil && l.num.kind == r.num.kind {
-		carrier := "Int64"
-		if l.num.kind == constUint {
-			carrier = "UInt64"
-		} else if l.num.kind == constDouble {
-			carrier = "Float"
+	// Unlike collection concatenation, adding a duration to a timestamp
+	// accepts two different carriers. Retain the result type at later joins.
+	timeType := timeResult(op.symbol, l.scalar, r.scalar)
+	if timeType == 0 {
+		if err := t.checkBinaryOverload(op, l, r); err != nil {
+			return piece{}, err
 		}
-		l.text, r.text = "("+l.text+" : "+carrier+")", "("+r.text+" : "+carrier+")"
-		l.prec, r.prec = precAtom, precAtom
+		if op.symbol == "+" {
+			l, r = t.normalize(l), t.normalize(r)
+			if err := checkCarriers("addition", l.valueType, r.valueType); err != nil {
+				return piece{}, err
+			}
+		}
+	}
+	l, r = t.widen(l), t.widen(r)
+	// Without a field or another typed operand to anchor the numerals,
+	// Lean defaults 1 - 2 to Nat subtraction, silently producing zero.
+	if l.num != nil && r.num != nil {
+		l, r = t.numericValue(l), t.numericValue(r)
 	}
 	if err := t.checkLiterals(l, r); err != nil {
 		return piece{}, err
 	}
 	out := t.binary(op, l, r)
 	out.dom = arithDom(l, r)
+	if timeType != 0 {
+		out.scalar = timeType
+	} else if op.symbol == "+" {
+		out.valueType = mergeTypes(l.valueType, r.valueType)
+	}
 	switch {
 	case okFn == "divOk" || okFn == "modOk":
 		g := t.newGuard("Cel." + okFn + " " + l.at(precApp+1) + " " + r.at(precApp+1))
 		out.guards = append(out.guards, g)
 	case l.num != nil && r.num != nil:
-		// Constant arithmetic: range-check the folded value here (there is
-		// no typed operand to anchor an ArithOk guard). Mixed const domains
-		// are a CEL type error; leave those for the checker downstream.
+		// Reject constant overflow at generation time.
 		num, err := foldConstArith(op.symbol, l.num, r.num)
 		if err != nil {
 			return piece{}, fmt.Errorf("%v in %q", err, l.text+" "+op.symbol+" "+r.text)
 		}
 		out.num = num
-	case l.noArithErr || r.noArithErr:
+	case op.symbol == "+" && (l.noArithErr || r.noArithErr):
 		out.noArithErr = true
 	default:
 		g := t.newGuard("Cel." + okFn + " " + l.at(precApp+1) + " " + r.at(precApp+1))
@@ -990,9 +1208,6 @@ func (t *translator) arith(op binOp, okFn string, args []ast.Expr) (piece, error
 // domain, rejecting overflow at generation time (CEL would error on every
 // evaluation, so the rule could never be satisfied). Doubles never error.
 func foldConstArith(symbol string, l, r *constNum) (*constNum, error) {
-	if l.kind != r.kind {
-		return nil, nil // mixed domains: a CEL type error, not our problem
-	}
 	switch l.kind {
 	case constDouble:
 		return &constNum{kind: constDouble}, nil
@@ -1037,16 +1252,19 @@ func foldConstArith(symbol string, l, r *constNum) (*constNum, error) {
 	return nil, nil
 }
 
-// negate renders CEL unary minus. Negated numeric literals stay plain
-// (constant, cannot overflow except -(min int64), which cel-go folds into the
-// literal); other operands gain a Cel.negOk guard.
+// negate renders CEL unary minus, checking constant overflow in Go and
+// attaching a Cel.negOk guard to computed operands.
 func (t *translator) negate(arg ast.Expr) (piece, error) {
 	p, err := t.expr(arg)
 	if err != nil {
 		return piece{}, err
 	}
-	p = t.widen(p) // CEL negates at 64-bit width
-	out := piece{text: "-" + p.at(precNeg), prec: precNeg, kind: kTerm, guards: p.guards, dom: p.dom}
+	p = t.numericValue(p)
+	if p.dom == nil || p.dom.unsigned {
+		return piece{}, errors.New("CEL unary minus requires a signed integer or floating-point operand")
+	}
+	// Adjacent minus signs would start a Lean line comment.
+	out := piece{text: "-" + p.at(precNeg+1), prec: precNeg, kind: kTerm, guards: p.guards, valueType: p.valueType}
 	switch {
 	case p.num != nil:
 		switch p.num.kind {
@@ -1057,11 +1275,7 @@ func (t *translator) negate(arg ast.Expr) (piece, error) {
 			out.num = &constNum{kind: constInt, i: -p.num.i}
 		case constDouble:
 			out.num = &constNum{kind: constDouble}
-		case constUint:
-			// CEL has no unary minus on uint (type error); pass through.
 		}
-	case p.noArithErr:
-		out.noArithErr = true
 	default:
 		g := t.newGuard("Cel.negOk " + p.at(precApp+1))
 		out.guards = append(out.guards, g)
@@ -1069,11 +1283,109 @@ func (t *translator) negate(arg ast.Expr) (piece, error) {
 	return out, nil
 }
 
+// dyn changes CEL type checking, never the value or its nullability.
+func unwrapDyn(e ast.Expr) ast.Expr {
+	for e.Kind() == ast.CallKind {
+		c := e.AsCall()
+		if c.FunctionName() != "dyn" || c.IsMemberFunction() || len(c.Args()) != 1 {
+			break
+		}
+		e = c.Args()[0]
+	}
+	return e
+}
+
+func isNull(e ast.Expr) bool {
+	e = unwrapDyn(e)
+	if e.Kind() != ast.LiteralKind {
+		return false
+	}
+	_, ok := e.AsLiteral().(types.Null)
+	return ok
+}
+
+// Translate the complete operand, including dyn and both conditional arms,
+// in the current descriptor and binder scope. Only then may a null test
+// discard the value. It must never discard the conditions for producing it.
+func (t *translator) compareNull(e ast.Expr, unequal bool) (piece, error) {
+	outer := t.comparingNull
+	t.comparingNull = true
+	defer func() { t.comparingNull = outer }()
+	p, err := t.exprIn(e, nullOperand)
+	if err != nil {
+		return piece{}, err
+	}
+	// The standalone translator can leave an untyped path for Lean to
+	// check only if this comparison itself cannot be folded away.
+	if !p.resolved() && numericFamily(p) == "" {
+		if _, direct := t.pathOf(e); outer || !direct || p.carrier() != "" {
+			return piece{}, errors.New("unsupported: unresolved null comparison operand")
+		}
+		symbol := "="
+		if unequal {
+			symbol = "≠"
+		}
+		return t.binary(cmpOp(symbol), p, atom("none", kTerm)), nil
+	}
+	return t.nullTest(e, p, unequal)
+}
+
+// Nullable branches cannot share a single Lean value type. Keep their
+// translated operands so only the selected branch has to be defined.
+type nullableConditional struct {
+	cond, yes, no piece
+}
+
+func (t *translator) nullTest(e ast.Expr, p piece, unequal bool) (piece, error) {
+	e = unwrapDyn(e)
+	p = t.boolify(p)
+	switch {
+	case p.nullable != nil:
+		c, args := p.nullable, e.AsCall().Args()
+		a, err := t.nullTest(args[1], c.yes, unequal)
+		if err != nil {
+			return piece{}, err
+		}
+		b, err := t.nullTest(args[2], c.no, unequal)
+		if err != nil {
+			return piece{}, err
+		}
+		return t.joinConditional(c.cond, a, b, valueType{scalar: PathBool})
+	case p.scalar == PathOption:
+		test := piece{text: p.at(precApp+1) + ".isSome", prec: precAtom, kind: kBool, guards: p.guards}
+		if !unequal {
+			return t.booleanNot(test), nil
+		}
+		return t.liftProp(test), nil
+	default:
+		// A merged message origin alone does not certify nullability.
+		// Concrete CEL scalars and collections are non-null whenever
+		// evaluation succeeds, including when wrapped in dyn().
+		_, direct := t.pathOf(e)
+		null := isNull(e)
+		if (p.scalar == pathNull && !null) || (!direct && (p.scalar == PathMessage || p.scalar == PathMessageField)) {
+			return piece{}, errors.New("unsupported: cannot determine the nullability of a computed value")
+		}
+		// Retain the strict operand's guards even for a constant result.
+		// For predicates this also requires a successful true or false.
+		text := "False"
+		if unequal != null {
+			text = "True"
+		}
+		return piece{text: text, prec: precAtom, kind: kProp, guards: p.guards}, nil
+	}
+}
+
 // equality renders ==/!=. When an operand is itself a proposition (e.g. the
 // CEL bool-of-bools `(a == b) == c`), propositional equality would not
 // type-check against a Bool operand, so ↔ is used instead. Equality is
 // error-strict: both operands must produce a value.
 func (t *translator) equality(fn string, args []ast.Expr) (piece, error) {
+	for index, arg := range args {
+		if isNull(arg) {
+			return t.compareNull(args[1-index], fn == operators.NotEquals)
+		}
+	}
 	l, lerr := t.expr(args[0])
 	r, rerr := t.expr(args[1])
 	if lerr != nil {
@@ -1082,17 +1394,20 @@ func (t *translator) equality(fn string, args []ast.Expr) (piece, error) {
 	if rerr != nil {
 		return piece{}, rerr
 	}
-	for index, argument := range args {
-		path, known := t.pathOf(argument)
-		other := args[1-index]
-		if known && t.pathAttrs[path] == PathMessage && other.Kind() == ast.LiteralKind {
-			if _, isNull := other.AsLiteral().(types.Null); isNull {
-				predicate := "False"
-				if fn == operators.NotEquals {
-					predicate = "True"
-				}
-				return piece{text: predicate, prec: precAtom, kind: kProp, guards: mergeGuards(l, r)}, nil
+	// Materialize fallible predicates before any specialized equality
+	// overload can consume their truth condition without their falsehood.
+	if l.falsehood != nil || r.falsehood != nil {
+		l, r = t.boolify(l), t.boolify(r)
+	}
+	if l.elem != nil || r.elem != nil {
+		var compare string
+		l, r, compare = t.comparableCollections(l, r)
+		if compare != "" {
+			text := compare + " " + l.at(precApp+1) + " " + r.at(precApp+1)
+			if fn == operators.NotEquals {
+				text = "!(" + text + ")"
 			}
+			return piece{text: text, prec: precApp, kind: kBool, guards: mergeGuards(l, r)}, nil
 		}
 	}
 	l, r = t.widenFloat(l), t.widenFloat(r)
@@ -1117,17 +1432,6 @@ func (t *translator) equality(fn string, args []ast.Expr) (piece, error) {
 		return piece{text: text, prec: precApp, kind: kBool, guards: mergeGuards(l, r)}, nil
 	}
 	if l.kind == kProp || r.kind == kProp {
-		if len(l.guards) != 0 || len(r.guards) != 0 || l.falsehood != nil || r.falsehood != nil {
-			l, r = t.closeGuards(l), t.closeGuards(r)
-			lf, rf := t.falseBranch(l), t.falseBranch(r)
-			out := t.binary(opOr, t.binary(opAnd, l, r), t.binary(opAnd, lf, rf))
-			falsehood := t.binary(opOr, t.binary(opAnd, l, rf), t.binary(opAnd, lf, r))
-			out.falsehood = &falsehood
-			if fn == operators.NotEquals {
-				return t.booleanNot(out), nil
-			}
-			return out, nil
-		}
 		guards := mergeGuards(l, r)
 		l, r = t.liftProp(l), t.liftProp(r)
 		iff := piece{text: l.at(precIff+1) + " ↔ " + r.at(precIff+1), prec: precIff, kind: kProp, guards: guards}
@@ -1154,26 +1458,21 @@ func (t *translator) index(args []ast.Expr) (piece, error) {
 	if err != nil {
 		return piece{}, err
 	}
-	recv.guards = mergeGuards(recv, idx)
-	p := t.guardedIndex(recv, idx.text)
-	// The indexed value inherits the container's element typing (a map's
-	// value type), so its literals are range-checked and enum elements reached
-	// through indexing get their integer view.
-	if path, ok := t.pathOf(args[0]); ok {
-		p = t.applyPathAttr(p, IndexElem(path), true)
+	idx = t.boolify(idx)
+	_, direct := t.pathOf(args[0])
+	if recv.key != nil {
+		// Numeric map keys are evaluated at CEL width. guardedIndex checks
+		// representability before a lookup in a narrower protobuf map.
+		idx = t.numericValue(idx)
+		if key := recv.key.dom; key != nil && idx.dom != nil && idx.dom.float {
+			return piece{}, fmt.Errorf("map key type %s does not match %s", idx.dom.lean, key.lean)
+		}
+	} else if !direct || idx.num == nil || idx.num.kind != constInt || idx.num.i < 0 {
+		// A nonnegative literal position can stay a Nat. Computed positions
+		// use the runtime's signed, negative-checking Int64 index.
+		idx = t.numericValue(idx)
 	}
-	return p, nil
-}
-
-// boolLitArg reports whether e is the literal true/false, and which.
-func boolLitArg(e ast.Expr) (value, ok bool) {
-	if e.Kind() != ast.LiteralKind {
-		return false, false
-	}
-	if b, isBool := e.AsLiteral().(types.Bool); isBool {
-		return bool(b), true
-	}
-	return false, false
+	return t.guardedIndex(recv, idx, direct), nil
 }
 
 // conditional renders the CEL ternary. The protovalidate idioms
@@ -1183,19 +1482,51 @@ func boolLitArg(e ast.Expr) (value, ok bool) {
 //
 // The condition must produce a Boolean value; only the selected branch
 // contributes a value or an error.
-func (t *translator) conditional(args []ast.Expr) (piece, error) {
+func (t *translator) conditional(args []ast.Expr, use exprUse) (piece, error) {
 	cond, err := t.expr(args[0])
 	if err != nil {
 		return piece{}, err
 	}
-	a, err := t.expr(args[1])
+	if cond.scalar != PathBool {
+		return piece{}, errors.New("CEL conditional requires a Bool condition")
+	}
+	a, err := t.exprIn(args[1], use)
 	if err != nil {
 		return piece{}, err
 	}
-	b, err := t.expr(args[2])
+	b, err := t.exprIn(args[2], use)
 	if err != nil {
 		return piece{}, err
 	}
+	// Settle both carriers before Lean infers a type from either branch,
+	// including when the guarded form wraps the result in Option.
+	a, b = t.normalize(t.numericValue(a)), t.normalize(t.numericValue(b))
+	if !a.resolved() || !b.resolved() {
+		return piece{}, errors.New("unsupported: CEL conditional has an unresolved branch type")
+	}
+	left, right := a.valueType, b.valueType
+	// A literal null arm contributes no non-null carrier. Nested choices
+	// still have to agree on the type of every non-null alternative.
+	if use == nullOperand {
+		if left.scalar == pathNull {
+			left = right
+		} else if right.scalar == pathNull {
+			right = left
+		}
+	}
+	if err := checkCarriers("conditional", left, right); err != nil {
+		return piece{}, err
+	}
+	resultType := mergeTypes(left, right)
+	if use == nullOperand && (a.scalar == pathNull || b.scalar == pathNull ||
+		a.nullable != nil || b.nullable != nil || resultType.isMessage()) {
+		return piece{nullable: &nullableConditional{cond, a, b}, valueType: resultType}, nil
+	}
+	return t.joinConditional(cond, a, b, resultType)
+}
+
+func (t *translator) joinConditional(cond, a, b piece, resultType valueType) (piece, error) {
+	aLit, bLit := a.boolLit, b.boolLit
 	cond = t.liftProp(t.closeGuards(cond))
 	fallible := cond.falsehood != nil || a.falsehood != nil || b.falsehood != nil ||
 		len(a.guards) != 0 || len(b.guards) != 0
@@ -1206,9 +1537,6 @@ func (t *translator) conditional(args []ast.Expr) (piece, error) {
 		resKind = kProp
 	case a.kind == kBool && b.kind == kBool:
 		resKind = kBool
-	default:
-		// Both branches are values: they must elaborate at one Lean type.
-		a, b = t.unifyWidth(a, b)
 	}
 	if fallible && resKind != kTerm {
 		a, b = t.closeGuards(a), t.closeGuards(b)
@@ -1224,31 +1552,30 @@ func (t *translator) conditional(args []ast.Expr) (piece, error) {
 			text := "some " + p.at(precApp+1)
 			for i := len(p.guards) - 1; i >= 0; i-- {
 				g := p.guards[i]
-				text = "if " + g.hyp + " : " + g.cond + " then " + text + " else none"
+				text = g.wrap(text, "none")
 			}
 			return text
 		}
 		value := "(if " + cond.text + " then " + optional(a) + " else if " +
 			t.falseBranch(cond).text + " then " + optional(b) + " else none)"
-		g := t.newGuard(value + ".isSome")
-		g.dependent = true
-		return piece{text: value + ".get " + g.hyp, prec: precApp, kind: kTerm,
-			guards: []guard{g}, dom: arithDom(a, b)}, nil
+		p := t.requireSome(value, nil, resultType.elem != nil)
+		p.valueType = resultType
+		return p, nil
 	}
-	if v, ok := boolLitArg(args[2]); ok {
-		if v {
+	if bLit != nil {
+		if *bLit {
 			return piece{text: cond.at(precArrow+1) + " → " + t.liftProp(a).at(precArrow),
 				prec: precArrow, kind: kProp}, nil
 		}
 		return t.binary(opAnd, cond, a), nil
 	}
-	if v, ok := boolLitArg(args[1]); ok && v {
+	if aLit != nil && *aLit {
 		return t.binary(opOr, cond, b), nil
 	}
 	return piece{
-		text: "if " + cond.text + " then " + a.text + " else " + b.text,
-		prec: precLow,
-		kind: resKind,
-		dom:  arithDom(a, b),
+		text:      "if " + cond.text + " then " + a.text + " else " + b.text,
+		prec:      precLow,
+		kind:      resKind,
+		valueType: resultType,
 	}, nil
 }

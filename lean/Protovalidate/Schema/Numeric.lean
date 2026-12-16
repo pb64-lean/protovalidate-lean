@@ -31,14 +31,17 @@ namespace NumericRules
 @[expose] def upperHolds (order : NumericOrder α) (bound : NumericBound α) (value : α) : Prop :=
   (if bound.inclusive then order.lessEqual value bound.value else order.less value bound.value) = true
 
-/-- Equal or reversed endpoints select the union of the two bounds. -/
+/-- Equal endpoints always use conjunction, regardless of inclusivity. -/
+@[expose] def ordered (order : NumericOrder α) (lower upper : NumericBound α) : Bool :=
+  order.lessEqual lower.value upper.value
+
 @[expose] def rangeHolds (order : NumericOrder α) (rules : NumericRules α) (value : α) : Prop :=
   match rules.lower, rules.upper with
   | none, none => True
   | some lower, none => lowerHolds order lower value
   | none, some upper => upperHolds order upper value
   | some lower, some upper =>
-    if order.less lower.value upper.value then
+    if ordered order lower upper then
       lowerHolds order lower value ∧ upperHolds order upper value
     else upperHolds order upper value ∨ lowerHolds order lower value
 
@@ -78,8 +81,9 @@ theorem Preserves.range {source : NumericOrder α} {target : NumericOrder β} {f
   cases rules with
   | mk constant lower upper inside outside =>
     cases lower <;> cases upper <;>
-      simp only [NumericRules.rangeHolds, NumericRules.map, Option.map, NumericRules.lowerHolds,
+      simp only [NumericRules.rangeHolds, NumericRules.ordered, NumericRules.map, Option.map, NumericRules.lowerHolds,
         NumericRules.upperHolds, ← preserves.less, ← preserves.lessEqual]
+    exact Iff.rfl
 
 theorem Preserves.accepts {source : NumericOrder α} {target : NumericOrder β} {f : α → β}
     (preserves : Preserves source target f) (rules : NumericRules α) (value : α) :
