@@ -7,6 +7,8 @@
 //	lean4_prefix=<Prefix>  module prefix for the generated valid modules
 //	base_prefix=<Prefix>   module prefix protoc-gen-lean4 used for the same protos
 //	grpc=true              emit pb64.authz.v1 method-policy service companions
+//	emit_metadata=true     emit schema.json with the modules' proof parameters
+//	dep_metadata=<path>    read one dependency's generated schema metadata (repeatable)
 //
 // Example:
 //
@@ -17,6 +19,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -63,6 +66,12 @@ func run() error {
 	prefix := flags.String("lean4_prefix", "", "Lean module prefix for generated valid modules")
 	basePrefix := flags.String("base_prefix", "", "Lean module prefix of the protoc-gen-lean4 base modules")
 	generateGRPC := flags.Bool("grpc", false, "generate method-authorized gRPC service companions")
+	emitMetadata := flags.Bool("emit_metadata", false, "emit schema proof parameters for downstream code generation")
+	var depMetadata []string
+	flags.Func("dep_metadata", "path to a dependency's schema metadata", func(path string) error {
+		depMetadata = append(depMetadata, path)
+		return nil
+	})
 	depModulesSpec := flags.String("dep_modules", "",
 		"cross-target deps as path@BasePrefix@ValidPrefix entries joined with ';'")
 	gen, err := protogen.Options{ParamFunc: flags.Set}.New(req)
@@ -88,10 +97,30 @@ func run() error {
 				depModules[parts[0]] = leanvalidate.DepModule{Base: parts[1], Valid: parts[2]}
 			}
 		}
+		for _, path := range depMetadata {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			var modules map[string]leanvalidate.DepModule
+			if err := json.Unmarshal(data, &modules); err != nil {
+				return fmt.Errorf("reading %s: %w", path, err)
+			}
+			for name, module := range modules {
+				if name == "" || module.Valid == "" || module.Base == "" || module.Proofs == nil {
+					return fmt.Errorf("%s: incomplete metadata for %q", path, name)
+				}
+				if _, ok := depModules[name]; ok {
+					return fmt.Errorf("multiple validated modules provided for %q", name)
+				}
+				depModules[name] = module
+			}
+		}
 		return leanvalidate.Generate(gen, leanvalidate.Config{
 			Prefix:       *prefix,
 			BasePrefix:   *basePrefix,
 			DepModules:   depModules,
+			EmitMetadata: *emitMetadata,
 			GenerateGRPC: *generateGRPC,
 		})
 	}()

@@ -33,4 +33,5 @@ go_test(
         "translate_test.go",
     ],
     embed = [":celtolean"],
+    deps = ["@com_github_google_cel_go//common/types:go_default_library"],
 )

@@ -22,7 +22,7 @@ def Literal.value : Literal → Value
   | .boolean value => .boolean value
   | .signed value => .signed value
   | .unsigned value => .unsigned value
-  | .double bits => .double bits
+  | .double bits => .double (canonicalDouble bits)
   | .string value => .string value
   | .bytes value => .bytes value
 

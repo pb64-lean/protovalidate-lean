@@ -1,0 +1,22 @@
+syntax = "proto3";
+package common.v1;
+
+import "buf/validate/validate.proto";
+import "examples/common/location.proto";
+
+// WaypointValid only imports Location's base type.
+message Waypoint {
+  Location location = 1 [(buf.validate.field).cel_expression = "this.city != ''"];
+}
+
+// Delivery consumes this type through the base module alone.
+message Address {
+  Location location = 1;
+}
+
+// Consumers of WaypointValid see the base types through this message.
+message Stops {
+  repeated Location items = 1;
+  repeated Kind kinds = 2;
+  map<string, Location> by_name = 3;
+}

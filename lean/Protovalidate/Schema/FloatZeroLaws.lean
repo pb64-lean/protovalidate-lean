@@ -1,6 +1,7 @@
 module
 
 public import Protovalidate.Schema.FloatingLaws
+import Protovalidate.Cel.SourceFloatModel
 
 @[expose] public section
 
@@ -43,11 +44,16 @@ theorem double_equal_zero_bits (bits : UInt64) :
       split <;> split <;>
         simp [Int.neg_eq_zero, Int.mul_eq_zero, powerNonzero] <;> omega
 
+@[simp] theorem nonzero_float (value : Float) :
+    nonzero (.double value.toBits) = !(Cel.floatEq value (Float.ofBits 0)) := by
+  rw [← Cel.Source.Binary64.equal, show (Float.ofBits 0).toBits = 0 by rfl, double_equal_zero_bits]
+  rfl
+
 @[simp] theorem float_isZero (native : Cel.Source.Primitives.Native) [Floating native]
     (value : Float) : IsZero (Cel.Source.reflect value) ↔
       Cel.floatEq value (Float.ofBits 0) = true := by
   have equal := double_equal_zero_bits value.toBits
-  rw [← Floating.bits (native := native) (bits := 0)] at equal
+  rw [show (0 : UInt64) = (Float.ofBits 0).toBits by rfl] at equal
   rw [(Floating.ieee (native := native)).equal] at equal
   change value.toBits.toNat % 9223372036854775808 = 0 ↔ _
   rw [equal]

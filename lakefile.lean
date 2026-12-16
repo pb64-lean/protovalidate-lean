@@ -52,6 +52,8 @@ lean_lib «ProtovalidateSemantics» where
     `Protovalidate.Cel.SourceValue, `Protovalidate.Cel.SourceSyntax,
     `Protovalidate.Cel.SourcePrimitives, `Protovalidate.Cel.SourceMeaning,
     `Protovalidate.Cel.SourcePrimitiveLaws, `Protovalidate.Cel.SourceUniqueLaws,
+    `Protovalidate.Cel.SourceFloatModel, `Protovalidate.Cel.SourceFloatConversions,
+    `Protovalidate.Cel.SourceFloatWitness,
     `Protovalidate.Cel.SourceCompilerLaws, `Protovalidate.Cel.SourceCompilerNumeric,
     `Protovalidate.Cel.SourceCollectionLaws, `Protovalidate.Cel.SourceCompilerFormats,
     `Protovalidate.Cel.SourceCompilerTime, `Protovalidate.Cel.SourceMapLaws,

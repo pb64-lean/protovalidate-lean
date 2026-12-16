@@ -121,6 +121,16 @@ def ValueCertificate.dyn [Reflect α]
   value := value.value
   correct := by simpa [eval, primitive?] using value.correct
 
+/-- Restore the original tree and fuel after certifying a selection path
+across transparent `dyn` calls. The two evaluations must agree exactly. -/
+def ValueCertificate.atSource [Reflect α]
+    (certificate : ValueCertificate native environment fuel source α)
+    (depth : Nat) (original : Expr)
+    (same : eval native depth environment original = eval native fuel environment source) :
+    ValueCertificate native environment depth original α where
+  value := certificate.value
+  correct := same.symm ▸ certificate.correct
+
 def selectExpr (source : Expr) : List String → Expr
   | [] => source
   | field :: rest => selectExpr (.select source field false) rest
@@ -152,6 +162,20 @@ def ValueCertificate.selectPath [Reflect α] [Reflect β]
   value := receiver.value.bind run
   correct := by
     rw [eval_selectExpr]
+    exact receiver.correct.bind _ _ law
+
+/-- As for value selection, presence must traverse the source path before
+comparing the final observation. A missing ancestor is a default object. -/
+def ValueCertificate.hasPath [Reflect α]
+    (receiver : ValueCertificate native environment fuel source α)
+    (fields : List String) (name : String) (present : α → Bool)
+    (law : ∀ a, RepresentsValue (some (present a))
+      (selectFields native (reflect a) fields >>= fun v => Cel.Source.select native v name true)) :
+    ValueCertificate native environment (fuel + fields.length + 1)
+      (.call "has" none [.select (selectExpr source fields) name false]) Bool where
+  value := receiver.value.bind fun a => some (present a)
+  correct := by
+    rw [eval_has, eval_selectExpr, bind_assoc]
     exact receiver.correct.bind _ _ law
 
 theorem RepresentsValue.filterAux [Reflect α] (values acc : List α)

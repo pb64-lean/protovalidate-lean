@@ -19,6 +19,7 @@ _ASSURANCE_ALLOWED_AXIOMS = [
 
 _ASSURANCE_MODULE_PREFIXES = [
     "ShippingValid.inventory",
+    "ShippingValid.projections",
     "ShippingValid.shipping",
 ]
 
@@ -34,6 +35,7 @@ _ASSURANCE_UNAUDITED_MODULE_PREFIXES = [
     "Grpc",
     "HaclStar",
     "Http2",
+    "LocationLean",
     "MoneyLean",
     "MoneyValid",
     "Protobuf",
@@ -62,9 +64,11 @@ proto_library(
     name = "shipping_proto",
     srcs = [
         "inventory.proto",
+        "projections.proto",
         "shipping.proto",
     ],
     deps = [
+        "//examples/common:location_proto",
         "//examples/common:money_proto",
         "@protobuf//:timestamp_proto",
         "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
@@ -74,7 +78,10 @@ proto_library(
 lean_proto_library(
     name = "shipping_lean",
     proto = ":shipping_proto",
-    proto_deps = ["//examples/common:money_lean"],
+    proto_deps = [
+        "//examples/common:location_lean",
+        "//examples/common:money_lean",
+    ],
 )
 
 lean_protovalidate_library(
@@ -149,6 +156,13 @@ lean_assurance_test(
     principal_theorem_types = {
         "catalog.v1.Valid.Product.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (recognized : Cel.Source.Primitives.Recognizers native) [catalog.v1.Valid.Product.SchemaDefaults native] [catalog.v1.Valid.Dimensions.SchemaDefaults native] [Cel.Source.Compiler.Floating native] [Cel.Source.Compiler.FloatingClassification] (base : catalog.v1.Product), catalog.v1.Valid.Product.ValidPred base ↔ catalog.v1.Valid.Product.schemaRules.Accepts native (catalog.v1.Valid.Product.schemaValue base)",
         "catalog.v1.Valid.Payment.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (recognized : Cel.Source.Primitives.Recognizers native) [catalog.v1.Valid.Payment.SchemaDefaults native] [catalog.v1.Valid.Product.SchemaDefaults native] [catalog.v1.Valid.Dimensions.SchemaDefaults native] [Cel.Source.Compiler.Recognizes native] [Cel.Source.Compiler.Floating native] [Cel.Source.Compiler.FloatingClassification] (base : catalog.v1.Payment), catalog.v1.Valid.Payment.ValidPred base ↔ catalog.v1.Valid.Payment.schemaRules.Accepts native (catalog.v1.Valid.Payment.schemaValue base)",
+        "catalog.v1.Valid.Profile.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (base : catalog.v1.Profile), catalog.v1.Valid.Profile.ValidPred base ↔ catalog.v1.Valid.Profile.schemaRules.Accepts native (catalog.v1.Valid.Profile.schemaValue base)",
+        "catalog.v1.Valid.Directory.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [catalog.v1.Valid.Directory.SchemaDefaults native] [catalog.v1.Valid.Profile.SchemaDefaults native] [ShippingValid.projections.Imported.common.v1.Location.SchemaDefaults native] (base : catalog.v1.Directory), catalog.v1.Valid.Directory.ValidPred base ↔ catalog.v1.Valid.Directory.schemaRules.Accepts native (catalog.v1.Valid.Directory.schemaValue base)",
+        "catalog.v1.Valid.ActiveRules.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (base : catalog.v1.ActiveRules), catalog.v1.Valid.ActiveRules.ValidPred base ↔ catalog.v1.Valid.ActiveRules.schemaRules.Accepts native (catalog.v1.Valid.ActiveRules.schemaValue base)",
+        "catalog.v1.Valid.RuleNames.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [catalog.v1.Valid.RuleNames.SchemaDefaults native] (base : catalog.v1.RuleNames), catalog.v1.Valid.RuleNames.ValidPred base ↔ catalog.v1.Valid.RuleNames.schemaRules.Accepts native (catalog.v1.Valid.RuleNames.schemaValue base)",
+        "catalog.v1.Valid.FormatChecks.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (recognized : Cel.Source.Primitives.Recognizers native) (base : catalog.v1.FormatChecks), catalog.v1.Valid.FormatChecks.ValidPred base ↔ catalog.v1.Valid.FormatChecks.schemaRules.Accepts native (catalog.v1.Valid.FormatChecks.schemaValue base)",
+        "catalog.v1.Valid.Destination.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [ShippingValid.projections.Imported.common.v1.Location.SchemaDefaults native] (base : catalog.v1.Destination), catalog.v1.Valid.Destination.ValidPred base ↔ catalog.v1.Valid.Destination.schemaRules.Accepts native (catalog.v1.Valid.Destination.schemaValue base)",
+        "catalog.v1.Valid.NumericLimits.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] [Cel.Source.Compiler.FloatingClassification] (base : catalog.v1.NumericLimits), catalog.v1.Valid.NumericLimits.ValidPred base ↔ catalog.v1.Valid.NumericLimits.schemaRules.Accepts native (catalog.v1.Valid.NumericLimits.schemaValue base)",
         "catalog.v1.Valid.SchemaChild.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (base : catalog.v1.SchemaChild), catalog.v1.Valid.SchemaChild.ValidPred base ↔ catalog.v1.Valid.SchemaChild.schemaRules.Accepts native (catalog.v1.Valid.SchemaChild.schemaValue base)",
         "catalog.v1.Valid.SchemaSingleton.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) (base : catalog.v1.SchemaSingleton), catalog.v1.Valid.SchemaSingleton.ValidPred base ↔ catalog.v1.Valid.SchemaSingleton.schemaRules.Accepts native (catalog.v1.Valid.SchemaSingleton.schemaValue base)",
         "catalog.v1.Valid.SchemaComposition.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [catalog.v1.Valid.SchemaChild.SchemaDefaults native] (base : catalog.v1.SchemaComposition), catalog.v1.Valid.SchemaComposition.ValidPred base ↔ catalog.v1.Valid.SchemaComposition.schemaRules.Accepts native (catalog.v1.Valid.SchemaComposition.schemaValue base)",
@@ -172,6 +186,13 @@ lean_assurance_test(
     principal_theorems = [
         "catalog.v1.Valid.Product.schema_preserves",
         "catalog.v1.Valid.Payment.schema_preserves",
+        "catalog.v1.Valid.Profile.schema_preserves",
+        "catalog.v1.Valid.Directory.schema_preserves",
+        "catalog.v1.Valid.ActiveRules.schema_preserves",
+        "catalog.v1.Valid.RuleNames.schema_preserves",
+        "catalog.v1.Valid.FormatChecks.schema_preserves",
+        "catalog.v1.Valid.Destination.schema_preserves",
+        "catalog.v1.Valid.NumericLimits.schema_preserves",
         "catalog.v1.Valid.SchemaChild.schema_preserves",
         "catalog.v1.Valid.SchemaSingleton.schema_preserves",
         "catalog.v1.Valid.SchemaComposition.schema_preserves",

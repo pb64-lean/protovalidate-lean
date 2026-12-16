@@ -73,10 +73,13 @@ func TestTranslate(t *testing.T) {
 		{"map_key_in", `'k' in this.labels`, `Cel.containsBy (fun a b => a == b) "k" (Cel.toList x.labels)`, "bool", 0},
 		{"map_index", `this.labels['env'] == 'prod'`,
 			`(if h : (x.labels["env"]?).isSome then (x.labels["env"]?).get h = "prod" else False)`, "prop", 0},
+		{"standalone_uint_map_index", `this[1u] == 'ok'`,
+			`(if h : (x[(1 : UInt64)]?).isSome then (x[(1 : UInt64)]?).get h = "ok" else False)`, "prop", 0},
 
 		// -- macros --------------------------------------------------------------
 		{"exists", `this.exists(v, v in [1, 2])`, `∃ v ∈ x, Cel.containsBy (fun a b => a == b) v (Cel.toList #[(1 : Int64), (2 : Int64)])`, "prop", 0},
 		{"exists_one", `this.exists_one(i, i > 0)`, `x.countP (fun i => decide (i > 0)) = 1`, "prop", 0},
+		{"forall_keyword", `this.all(forall, forall > 0)`, `∀ «forall» ∈ x, «forall» > 0`, "prop", 0},
 		{"nested_all", `this.all(a, a.all(b, b > 0))`, `∀ a ∈ x, ∀ b ∈ a, b > 0`, "prop", 0},
 		{"map_macro_eq", `this.map(v, v * 2) == [2, 4]`,
 			`(if h_1 : (∀ v ∈ x, Cel.mulOk v 2) then x.map (fun v => v * 2) = #[(2 : Int64), (4 : Int64)] else False)`, "prop", 0},
@@ -262,6 +265,27 @@ func TestComprehensionAvoidsCapture(t *testing.T) {
 		}
 		if got.Lean != tt.want {
 			t.Errorf("Translate(%q) = %s, want %s", tt.cel, got.Lean, tt.want)
+		}
+	}
+}
+
+func TestFieldViewDefaultAvoidsCapture(t *testing.T) {
+	for binder, fallback := range map[string]string{
+		"default":  "_root_.Inhabited.default",
+		"fallback": "fallback",
+	} {
+		opts := Options{
+			PathAttrs:  map[string]PathAttr{"": PathArray, "[]": PathMessage, "[].data": PathBytes},
+			FieldViews: map[string]FieldView{"[].data": {Default: fallback}},
+		}
+		src := "this.all(" + binder + ", " + binder + ".data == b'')"
+		cert, err := Certify(src, opts, CertificateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "∀ " + binder + "_1 ∈ x, (" + binder + "_1.data.getD " + fallback + ") = ByteArray.mk #[]"
+		if cert.Predicate != want || !strings.Contains(cert.Proof, ".data.getD "+fallback+")") {
+			t.Errorf("%s: expected %s in the predicate and the same fallback in the proof, got %s", src, want, cert.Predicate)
 		}
 	}
 }
@@ -1062,11 +1086,11 @@ func TestNullComparisonChecksEntireOperand(t *testing.T) {
 }
 
 func TestNullComparisonConversions(t *testing.T) {
+	if got, err := Translate("double(this) > 0.0", Options{}); err != nil || !strings.Contains(got.Lean, "Cel.toDoubleOk") {
+		t.Errorf("unresolved double() lost the string conversion guard: %v, %v", got, err)
+	}
 	opts := Options{PathAttrs: PathAttrsForLeanType("String", 0)}
 	for _, expr := range []string{
-		"double(this) != null", "null == dyn(double(this))",
-		"(false ? dyn(null) : dyn([double(this)])) != null",
-		"(double(this) == 1.0 ? dyn(null) : dyn(this)) != null",
 		"double(dyn(false)) != null", "bytes(dyn(1)) != null",
 		"timestamp('bad') != null", "duration('bad') == null",
 	} {
@@ -1074,7 +1098,18 @@ func TestNullComparisonConversions(t *testing.T) {
 			t.Errorf("expected unsupported or invalid conversion in %s", expr)
 		}
 	}
-	for _, expr := range []string{"double(dyn('1.5')) != null", "null != double(1u)", "bytes(this) != null"} {
+	for _, expr := range []string{
+		"double(this) != null", "null == dyn(double(this))",
+		"(false ? dyn(null) : dyn([double(this)])) != null",
+		"(double(this) == 1.0 ? dyn(null) : dyn(this)) != null",
+		"double(dyn('1.5')) != null",
+	} {
+		got, err := Translate(expr, opts)
+		if err != nil || !strings.Contains(got.Lean, "Cel.toDoubleOk") {
+			t.Errorf("%s lost the string conversion guard: %v, %v", expr, got, err)
+		}
+	}
+	for _, expr := range []string{"double('1.5') != null", "null != double(1u)", "bytes(this) != null"} {
 		got, err := Translate(expr, opts)
 		if err != nil || got.Lean != "True" {
 			t.Errorf("%s: got %v, %v, want True", expr, got, err)
@@ -1312,9 +1347,15 @@ func TestRecursiveCollectionDomains(t *testing.T) {
 		{"Std.HashMap Int32 String", "this[dyn(0u)] == 'foo'", "Cel.toIntOk (0 : UInt64)"},
 		{"Std.HashMap Int32 String", "this[dyn(2147483648u)] == 'foo'", "Cel.toIntOk (2147483648 : UInt64)"},
 		{"Std.HashMap UInt64 String", "this[dyn(-1)] == 'foo'", "Cel.toUIntOk (-1 : Int64)"},
+		{"Std.HashMap Int64 String", "this[dyn(0.0)] == 'foo'", "Cel.lookupDoubleInt64? x (Float.ofBits 0x0000000000000000)"},
+		{"Std.HashMap UInt64 String", "this[dyn(-1.0)] == 'foo'", "Cel.lookupDoubleUInt64? x"},
+		{"Std.HashMap Int32 String", "this[dyn(0.5)] == 'foo'", "Cel.lookupDoubleInt32? x"},
+		{"Std.HashMap UInt32 String", "this[dyn(4294967296.0)] == 'foo'", "Cel.lookupDoubleUInt32? x"},
 		{"Std.HashMap Int64 String", "this[dyn(9223372036854775808u)] == 'foo'", "Cel.toIntOk (9223372036854775808 : UInt64)"},
 		{"Int32", "['foo'][this] == 'foo'", `#["foo"][x.toInt64]?`},
 		{"Int64", "['foo'][this] == 'foo'", `#["foo"][x]?`},
+		{"Array String", "this[dyn(1u)] == 'ok'", "Cel.Numeric.lookup? x (Cel.Numeric.ofUInt64 (1 : UInt64))"},
+		{"List String", "this[dyn(1.0)] == 'ok'", "Cel.Numeric.lookup? x (Cel.Numeric.ofFloat (Float.ofBits 0x3ff0000000000000))"},
 	} {
 		t.Run(test.expression, func(t *testing.T) {
 			opts := Options{PathAttrs: PathAttrsForLeanType(test.carrier, 0)}
@@ -1326,6 +1367,28 @@ func TestRecursiveCollectionDomains(t *testing.T) {
 				t.Errorf("missing %q in %s", test.want, got.Lean)
 			}
 		})
+	}
+}
+
+func TestSparseIndexReceiver(t *testing.T) {
+	// A selected path, even with a known value type, can be a map.
+	for _, attrs := range []map[string]PathAttr{
+		{"": PathMessage},
+		{"": PathMessage, "labels[*]": PathString},
+	} {
+		for expr, lookup := range map[string]string{
+			"this.labels[1u] == 'ok'":  "x.labels[(1 : UInt64)]?",
+			"this.labels['a'] == 'ok'": `x.labels["a"]?`,
+		} {
+			got, err := Translate(expr, Options{PathAttrs: attrs})
+			if err != nil || !strings.Contains(got.Lean, lookup) {
+				t.Errorf("%s with %v: got %v, %v, want %s", expr, attrs, got, err, lookup)
+			}
+		}
+	}
+	opts := Options{PathAttrs: map[string]PathAttr{"": PathMessage, "labels": PathArray}}
+	if _, err := Translate("this.labels['a'] == 'ok'", opts); err == nil || !strings.Contains(err.Error(), "list index must be numeric") {
+		t.Errorf("expected a numeric index check for a known array, got %v", err)
 	}
 }
 
@@ -1408,5 +1471,31 @@ func TestSparseDescriptorAliases(t *testing.T) {
 	}})
 	if err != nil || !strings.Contains(got.Lean, "Cel.lookupUInt32?") || !strings.Contains(got.Lean, "Cel.toUIntOk") {
 		t.Fatalf("lost key type after indexing: %+v, %v", got, err)
+	}
+}
+
+func TestProtoEnumIdent(t *testing.T) {
+	for name, want := range map[string]string{
+		"toInt32": "toInt32_", "fromInt32": "fromInt32_", "builder": "builder_",
+		"decoder?": "«decoder?_»", "decoder_rep": "decoder_rep_", "decoder_rep_packed": "decoder_rep_packed_",
+		"Default.Value": "«Default.Value_»", "Unknown.Value": "«Unknown.Value_»",
+		"builder_": "builder_", "encode": "encode", "merge": "merge", "forall": "«forall»", "__": "«__»",
+	} {
+		if got := ProtoEnumIdent(name); got != want {
+			t.Errorf("enum constructor %q rendered as %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestLeanReservedIdentifiers(t *testing.T) {
+	for _, word := range strings.Fields(`
+		forall exists fun match with where let have show from by do if then else in for return mut
+		macro syntax theorem def structure class instance namespace end open import section variable
+		universe axiom opaque abbrev partial unsafe noncomputable private protected scoped local
+		attribute deriving extends renaming hiding export set_option rec nomatch nofun calc try catch
+		finally unless while repeat break continue Type Sort Prop _ decreasing_by termination_by`) {
+		if got := LeanIdent(word); got != "«"+word+"»" {
+			t.Errorf("reserved identifier %q rendered as %q", word, got)
+		}
 	}
 }

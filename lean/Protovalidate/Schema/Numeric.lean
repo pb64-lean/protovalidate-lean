@@ -43,7 +43,10 @@ namespace NumericRules
   | some lower, some upper =>
     if ordered order lower upper then
       lowerHolds order lower value ∧ upperHolds order upper value
-    else upperHolds order upper value ∨ lowerHolds order lower value
+    else
+      -- An unordered pair (NaN) does not constitute a reversed range.
+      order.less upper.value lower.value = true ∧
+        (upperHolds order upper value ∨ lowerHolds order lower value)
 
 @[expose] def Accepts (order : NumericOrder α) (rules : NumericRules α) (value : α) : Prop :=
   (∀ constant, rules.constant = some constant → order.equal value constant = true) ∧

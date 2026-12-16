@@ -107,11 +107,11 @@ class Floating (native : Primitives.Native) : Prop where
   asymmetric : ∀ a b : Float, a < b → ¬ b < a
   le_iff : ∀ a b : Float, Cel.floatOrderOk a b = true → (a ≤ b ↔ ¬ b < a)
   unordered : ∀ a b : Float, Cel.floatOrderOk a b = false → ¬ a < b ∧ ¬ a ≤ b
-  bits : ∀ bits : UInt64, (Float.ofBits bits).toBits = bits
+  bits : ∀ bits : UInt64, (Float.ofBits bits).toBits = canonicalDouble bits
 
 theorem float_literal_reflect (native : Primitives.Native) [Floating native] (bits : UInt64) :
     reflect (Float.ofBits bits) = Literal.value (.double bits) := by
-  change Value.double (Float.ofBits bits).toBits = Value.double bits
+  change Value.double (Float.ofBits bits).toBits = Value.double (canonicalDouble bits)
   rw [Floating.bits (native := native)]
 
 def floatLiteral (native : Primitives.Native) [Floating native]
@@ -173,7 +173,7 @@ instance (native : Primitives.Native) [Floating native] :
 
 theorem float_neg (native : Primitives.Native) [Floating native] (a : Float) :
     Primitives.apply native .neg [reflect a] = .ok (reflect (-a)) := by
-  change Except.ok (Value.double (a.toBits ^^^ 9223372036854775808)) = _
+  change Except.ok (Value.double (negateDouble a.toBits)) = _
   rw [(Floating.ieee (native := native)).neg]
   rfl
 
@@ -339,8 +339,50 @@ instance (native : Primitives.Native) [Floating native] : Unary native .toDouble
   correct value := by rw [unsigned_toDouble]; exact RepresentsValue.some _
 
 instance (native : Primitives.Native) : Unary native .toDouble Float Float where
-  run value := some value
+  run value := some (Cel.toDouble value)
   correct value := RepresentsValue.some value
+
+class FloatingParsing (native : Primitives.Native) : Prop where
+  parse : ∀ text, native.doubleParse text = Cel.Decimal.parseBits? text
+
+theorem string_toDouble_represents (native : Primitives.Native) [Floating native]
+    [FloatingParsing native] (text : String) :
+    RepresentsValue (if Cel.toDoubleOk text then some (Cel.toDouble text) else none)
+      (Primitives.apply native .toDouble [reflect text]) := by
+  change RepresentsValue _ (toExcept ((native.doubleParse text).map (Value.double ∘ canonicalDouble)) .invalidFormat)
+  rw [FloatingParsing.parse (native := native)]
+  cases parsed : Cel.Decimal.parseBits? text with
+  | none =>
+    simp only [Cel.toDoubleOk, DoubleConversionOk.valid, parsed, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+    exact RepresentsValue.error _
+  | some bits =>
+    simp only [Cel.toDoubleOk, DoubleConversionOk.valid, Cel.toDouble, ToDouble.toDouble, parsed,
+      Option.isSome_some, ↓reduceIte, Option.getD_some, Option.map_some, Function.comp_apply, toExcept]
+    simpa only [reflect, Reflect.reflect, Floating.bits (native := native)] using
+      RepresentsValue.some (Float.ofBits bits)
+
+instance (native : Primitives.Native) [Floating native] [FloatingParsing native] :
+    Unary native .toDouble String Float where
+  run text := if Cel.toDoubleOk text then some (Cel.toDouble text) else none
+  correct := string_toDouble_represents native
+
+/-- Check a generator-folded double conversion against the original string
+literal. Invalid input still propagates an error through Boolean composition. -/
+def parsedDoubleLiteral (native : Primitives.Native) [Floating native] [FloatingParsing native]
+    (environment : Environment) (fuel : Nat) (text : String) (result : Option UInt64)
+    (parsed : Cel.Decimal.parseBits? text = result) :
+    ValueCertificate native environment (fuel + 2)
+      (.call "double" none [.literal (.string text)]) Float where
+  value := result.map Float.ofBits
+  correct := by
+    simp only [eval, primitive?, Literal.value, List.mapM_cons, List.mapM_nil,
+      bind, Except.bind, pure, Except.pure, Primitives.apply,
+      FloatingParsing.parse (native := native), parsed]
+    cases result with
+    | none => exact RepresentsValue.error _
+    | some bits =>
+      simpa only [Option.map_some, Function.comp_apply, toExcept, reflect, Reflect.reflect, Floating.bits (native := native)]
+        using RepresentsValue.some (Float.ofBits bits)
 
 class FloatingText (native : Primitives.Native) : Prop where
   format : ∀ value : Float, native.doubleFormat value.toBits = Cel.toString value

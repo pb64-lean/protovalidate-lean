@@ -8,6 +8,7 @@ package leanvalidate
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -31,8 +32,11 @@ import (
 // proposition (enum rules, quantified element rules).
 type loweredRule struct {
 	id      string
-	message string
-	cel     string
+	emptyID string // separate Buf violation for an empty, present string format
+	// For quantified rules, test the first failing element, not the container.
+	emptyFailure func(*fileGen, string) (string, error)
+	message      string
+	cel          string
 	// direct renders the Lean proposition for a subject expression (an
 	// atomic Lean term for the constrained value); used when cel is empty.
 	direct func(fg *fileGen, subject string) (text string, prec int, err error)
@@ -189,18 +193,16 @@ func lowerStandard(fd *protogen.Field, fr *validatepb.FieldRules) ([]loweredRule
 		return lowerMap(fd, fr.GetMap())
 	case fr.GetFloat() != nil:
 		r := fr.GetFloat()
-		return lowerNumeric("float", floatLit(float64(r.GetConst())), r.HasConst(),
-			ltOf(r.HasLt(), r.HasLte()), floatLit(float64(pick32(r.GetLt(), r.GetLte(), r.HasLt()))),
-			gtOf(r.HasGt(), r.HasGte()), floatLit(float64(pick32(r.GetGt(), r.GetGte(), r.HasGt()))),
-			cmpFloat(float64(pick32(r.GetLt(), r.GetLte(), r.HasLt())), float64(pick32(r.GetGt(), r.GetGte(), r.HasGt()))),
-			floatList32(r.GetIn()), floatList32(r.GetNotIn()), r.GetFinite())
+		return lowerFloat("float", r.GetConst(), r.HasConst(),
+			ltOf(r.HasLt(), r.HasLte()), pick32(r.GetLt(), r.GetLte(), r.HasLt()),
+			gtOf(r.HasGt(), r.HasGte()), pick32(r.GetGt(), r.GetGte(), r.HasGt()),
+			r.GetIn(), r.GetNotIn(), r.GetFinite())
 	case fr.GetDouble() != nil:
 		r := fr.GetDouble()
-		return lowerNumeric("double", floatLit(r.GetConst()), r.HasConst(),
-			ltOf(r.HasLt(), r.HasLte()), floatLit(pick64(r.GetLt(), r.GetLte(), r.HasLt())),
-			gtOf(r.HasGt(), r.HasGte()), floatLit(pick64(r.GetGt(), r.GetGte(), r.HasGt())),
-			cmpFloat(pick64(r.GetLt(), r.GetLte(), r.HasLt()), pick64(r.GetGt(), r.GetGte(), r.HasGt())),
-			floatList64(r.GetIn()), floatList64(r.GetNotIn()), r.GetFinite())
+		return lowerFloat("double", r.GetConst(), r.HasConst(),
+			ltOf(r.HasLt(), r.HasLte()), pick64(r.GetLt(), r.GetLte(), r.HasLt()),
+			gtOf(r.HasGt(), r.HasGte()), pick64(r.GetGt(), r.GetGte(), r.HasGt()),
+			r.GetIn(), r.GetNotIn(), r.GetFinite())
 	case fr.GetInt32() != nil:
 		r := fr.GetInt32()
 		return lowerIntRules("int32", int64(r.GetConst()), r.HasConst(),
@@ -302,10 +304,26 @@ func cmpSecNanos(s1 int64, n1 int32, s2 int64, n2 int32) int {
 	}
 }
 
-func directCmp(out *[]loweredRule, id, message, symbol, rhs string) {
-	*out = append(*out, loweredRule{id: id, message: message,
+// Keep descriptor values readable in violations even when Lean needs a bit pattern.
+type orderedBound struct {
+	term, label string
+	unordered   bool
+}
+
+func timeBound(term string) orderedBound {
+	return orderedBound{term: term, label: term}
+}
+
+func (b orderedBound) withOp(op string) orderedBound {
+	b.term = op + " " + b.term
+	b.label = op + " " + b.label
+	return b
+}
+
+func directCmp(out *[]loweredRule, id string, cmp orderedBound) {
+	*out = append(*out, loweredRule{id: id, message: "value must be " + cmp.label,
 		direct: func(_ *fileGen, subject string) (string, int, error) {
-			return subject + " " + symbol + " " + rhs, 50, nil
+			return subject + " " + cmp.term, 50, nil
 		}})
 }
 
@@ -325,16 +343,19 @@ func rangeRule(prefix string, ltK, gtK, cmpLtGt int) (id string, inverted bool) 
 	return id, false
 }
 
-// lowerTimeCmp implements the shared const/lt/lte/gt/gte semantics for
-// timestamp/duration rules over a rendered constant, including the inverted
+// lowerOrdered implements the shared const/lt/lte/gt/gte semantics for
+// time and floating-point rules over a rendered constant, including the inverted
 // range disjunction.
-func lowerTimeCmp(prefix string, hasConst bool, constS string,
-	ltK int, ltS string, gtK int, gtS string, cmpLtGt int) []loweredRule {
+func lowerOrdered(prefix string, hasConst bool, constant orderedBound,
+	ltK int, lt orderedBound, gtK int, gt orderedBound, cmpLtGt int) []loweredRule {
 	var out []loweredRule
 	if hasConst {
-		out = append(out, loweredRule{id: prefix + ".const", message: "value must equal " + constS,
+		out = append(out, loweredRule{id: prefix + ".const", message: "value must equal " + constant.label,
 			direct: func(_ *fileGen, subject string) (string, int, error) {
-				return subject + " == " + constS, 50, nil
+				if prefix == "float" || prefix == "double" {
+					return "Cel.floatEq " + subject + " " + constant.term, 90, nil
+				}
+				return subject + " == " + constant.term, 50, nil
 			}})
 	}
 	ltOp := map[int]string{1: "<", 2: "≤"}
@@ -342,25 +363,28 @@ func lowerTimeCmp(prefix string, hasConst bool, constS string,
 	switch {
 	case ltK != 0 && gtK != 0:
 		id, inverted := rangeRule(prefix, ltK, gtK, cmpLtGt)
-		left, right := gtOp[gtK]+" "+gtS, ltOp[ltK]+" "+ltS
+		left, right := gt.withOp(gtOp[gtK]), lt.withOp(ltOp[ltK])
 		word, op, prec := "and", "∧", 35
 		if inverted {
 			left, right = right, left
 			word, op, prec = "or", "∨", 30
 		}
 		out = append(out, loweredRule{id: id,
-			message: fmt.Sprintf("value must be %s %s %s", left, word, right),
+			message: fmt.Sprintf("value must be %s %s %s", left.label, word, right.label),
 			direct: func(_ *fileGen, subject string) (string, int, error) {
-				return subject + " " + left + " " + op + " " + subject + " " + right, prec, nil
+				if left.unordered || right.unordered {
+					return "False", 90, nil
+				}
+				return subject + " " + left.term + " " + op + " " + subject + " " + right.term, prec, nil
 			}})
 	case ltK == 1:
-		directCmp(&out, prefix+".lt", "value must be < "+ltS, "<", ltS)
+		directCmp(&out, prefix+".lt", lt.withOp("<"))
 	case ltK == 2:
-		directCmp(&out, prefix+".lte", "value must be ≤ "+ltS, "≤", ltS)
+		directCmp(&out, prefix+".lte", lt.withOp("≤"))
 	case gtK == 1:
-		directCmp(&out, prefix+".gt", "value must be > "+gtS, ">", gtS)
+		directCmp(&out, prefix+".gt", gt.withOp(">"))
 	case gtK == 2:
-		directCmp(&out, prefix+".gte", "value must be ≥ "+gtS, "≥", gtS)
+		directCmp(&out, prefix+".gte", gt.withOp("≥"))
 	}
 	return out
 }
@@ -393,7 +417,7 @@ func lowerTimestamp(r *validatepb.TimestampRules) ([]loweredRule, error) {
 	if gtV != nil {
 		gtS = tsMk(gtV)
 	}
-	return lowerTimeCmp("timestamp", r.HasConst(), tsMk(r.GetConst()), ltK, ltS, gtK, gtS, cmp), nil
+	return lowerOrdered("timestamp", r.HasConst(), timeBound(tsMk(r.GetConst())), ltK, timeBound(ltS), gtK, timeBound(gtS), cmp), nil
 }
 
 func lowerDuration(r *validatepb.DurationRules) ([]loweredRule, error) {
@@ -420,7 +444,7 @@ func lowerDuration(r *validatepb.DurationRules) ([]loweredRule, error) {
 	if gtV != nil {
 		gtS = durMk(gtV)
 	}
-	out := lowerTimeCmp("duration", r.HasConst(), durMk(r.GetConst()), ltK, ltS, gtK, gtS, cmp)
+	out := lowerOrdered("duration", r.HasConst(), timeBound(durMk(r.GetConst())), ltK, timeBound(ltS), gtK, timeBound(gtS), cmp)
 	eqList := func(vals []*durationpb.Duration) func(string) (string, int) {
 		return func(subject string) (string, int) {
 			parts := make([]string, len(vals))
@@ -457,12 +481,10 @@ func lowerDuration(r *validatepb.DurationRules) ([]loweredRule, error) {
 func intLit(v int64) string   { return strconv.FormatInt(v, 10) }
 func uintLit(v uint64) string { return strconv.FormatUint(v, 10) + "u" }
 
+// Preserve the descriptor bits directly. In particular, decimal CEL tokens
+// cannot spell infinities or retain a NaN payload.
 func floatLit(f float64) string {
-	s := strconv.FormatFloat(f, 'g', -1, 64)
-	if !strings.ContainsAny(s, ".e") {
-		s += ".0"
-	}
-	return s
+	return fmt.Sprintf("(Float.ofBits 0x%016x)", math.Float64bits(f))
 }
 
 // celQuote renders a CEL double-quoted string literal.
@@ -541,22 +563,6 @@ func uintList64(vs []uint64) []string {
 	out := make([]string, len(vs))
 	for i, v := range vs {
 		out[i] = uintLit(v)
-	}
-	return out
-}
-
-func floatList32(vs []float32) []string {
-	out := make([]string, len(vs))
-	for i, v := range vs {
-		out[i] = floatLit(float64(v))
-	}
-	return out
-}
-
-func floatList64(vs []float64) []string {
-	out := make([]string, len(vs))
-	for i, v := range vs {
-		out[i] = floatLit(v)
 	}
 	return out
 }
@@ -655,7 +661,7 @@ func lowerIntRules(prefix string, constV int64, hasConst bool, ltK int, ltV int6
 		cmp = -1
 	}
 	return lowerNumeric(prefix, intLit(constV), hasConst, ltK, intLit(ltV), gtK, intLit(gtV),
-		cmp, in, notIn, false)
+		cmp, in, notIn)
 }
 
 func lowerUintRules(prefix string, constV uint64, hasConst bool, ltK int, ltV uint64,
@@ -667,13 +673,13 @@ func lowerUintRules(prefix string, constV uint64, hasConst bool, ltK int, ltV ui
 		cmp = -1
 	}
 	return lowerNumeric(prefix, uintLit(constV), hasConst, ltK, uintLit(ltV), gtK, uintLit(gtV),
-		cmp, in, notIn, false)
+		cmp, in, notIn)
 }
 
 // lowerNumeric implements protovalidate's shared numeric semantics, including
 // the inverted-range disjunction.
 func lowerNumeric(prefix, constS string, hasConst bool, ltK int, ltS string,
-	gtK int, gtS string, cmpLtGt int, in, notIn []string, finite bool) ([]loweredRule, error) {
+	gtK int, gtS string, cmpLtGt int, in, notIn []string) ([]loweredRule, error) {
 	var out []loweredRule
 	var err error
 	add := func(id, message, cel string) { mustCelRules(&out, &err, id, message, cel) }
@@ -715,8 +721,49 @@ func lowerNumeric(prefix, constS string, hasConst bool, ltK int, ltS string,
 	if len(notIn) > 0 {
 		add(prefix+".not_in", "value must not be in the disallowed list", "!(this in ["+strings.Join(notIn, ", ")+"])")
 	}
+	return out, err
+}
+
+func lowerFloat[T float32 | float64](prefix string, constant T, hasConst bool,
+	ltK int, lt T, gtK int, gt T, in, notIn []T, finite bool) ([]loweredRule, error) {
+	bound := func(v T) orderedBound {
+		return orderedBound{term: floatLit(float64(v)), label: fmt.Sprint(v), unordered: math.IsNaN(float64(v))}
+	}
+	out := lowerOrdered(prefix, hasConst, bound(constant), ltK, bound(lt), gtK, bound(gt), cmpFloat(float64(lt), float64(gt)))
+	for _, item := range []struct {
+		id, message string
+		values      []T
+	}{
+		{"in", "value must be in the allowed list", in},
+		{"not_in", "value must not be in the disallowed list", notIn},
+	} {
+		if len(item.values) == 0 {
+			continue
+		}
+		out = append(out, loweredRule{id: prefix + "." + item.id, message: item.message,
+			direct: func(_ *fileGen, subject string) (string, int, error) {
+				parts := make([]string, len(item.values))
+				for i, v := range item.values {
+					parts[i] = "Cel.floatEq " + subject + " " + floatLit(float64(v))
+				}
+				test := strings.Join(parts, " ∨ ")
+				if item.id == "not_in" {
+					return "¬(" + test + ")", 40, nil
+				}
+				return test, 30, nil
+			}})
+	}
+	if prefix == "float" {
+		for i := range out {
+			render := out[i].direct
+			out[i].direct = func(fg *fileGen, subject string) (string, int, error) {
+				return render(fg, subject+".toFloat")
+			}
+		}
+	}
+	var err error
 	if finite {
-		add(prefix+".finite", "value must be finite", "!this.isNan() && !this.isInf()")
+		mustCelRules(&out, &err, prefix+".finite", "value must be finite", "!this.isNan() && !this.isInf()")
 	}
 	return out, err
 }
@@ -791,31 +838,40 @@ func lowerString(r *validatepb.StringRules) ([]loweredRule, error) {
 	// the rule lowering and what the battery checks cannot drift apart.
 	const uuidPattern = celtolean.UUIDPattern
 	const tuuidPattern = celtolean.TUUIDPattern
+	// The format checks reject empty strings, except URI references, for
+	// which the empty relative reference is legal. Buf gives a separate
+	// diagnostic to the empty case of each rejecting format.
+	format := func(id, message, expression string) {
+		add(id, message, expression)
+		if err == nil {
+			out[len(out)-1].emptyID = id + "_empty"
+		}
+	}
 	switch wk := r.GetWellKnown().(type) {
 	case nil:
 	case *validatepb.StringRules_Email:
 		if wk.Email {
-			add("string.email", "value must be a valid email address", "this.isEmail()")
+			format("string.email", "value must be a valid email address", "this.isEmail()")
 		}
 	case *validatepb.StringRules_Hostname:
 		if wk.Hostname {
-			add("string.hostname", "value must be a valid hostname", "this.isHostname()")
+			format("string.hostname", "value must be a valid hostname", "this.isHostname()")
 		}
 	case *validatepb.StringRules_Ip:
 		if wk.Ip {
-			add("string.ip", "value must be a valid IP address", "this.isIp()")
+			format("string.ip", "value must be a valid IP address", "this.isIp()")
 		}
 	case *validatepb.StringRules_Ipv4:
 		if wk.Ipv4 {
-			add("string.ipv4", "value must be a valid IPv4 address", "this.isIp(4)")
+			format("string.ipv4", "value must be a valid IPv4 address", "this.isIp(4)")
 		}
 	case *validatepb.StringRules_Ipv6:
 		if wk.Ipv6 {
-			add("string.ipv6", "value must be a valid IPv6 address", "this.isIp(6)")
+			format("string.ipv6", "value must be a valid IPv6 address", "this.isIp(6)")
 		}
 	case *validatepb.StringRules_Uri:
 		if wk.Uri {
-			add("string.uri", "value must be a valid URI", "this.isUri()")
+			format("string.uri", "value must be a valid URI", "this.isUri()")
 		}
 	case *validatepb.StringRules_UriRef:
 		if wk.UriRef {
@@ -823,44 +879,44 @@ func lowerString(r *validatepb.StringRules) ([]loweredRule, error) {
 		}
 	case *validatepb.StringRules_Address:
 		if wk.Address {
-			add("string.address", "value must be a valid hostname or IP address",
+			format("string.address", "value must be a valid hostname or IP address",
 				"this.isHostname() || this.isIp()")
 		}
 	case *validatepb.StringRules_Uuid:
 		if wk.Uuid {
-			add("string.uuid", "value must be a valid UUID", "this.matches("+celQuote(uuidPattern)+")")
+			format("string.uuid", "value must be a valid UUID", "this.matches("+celQuote(uuidPattern)+")")
 		}
 	case *validatepb.StringRules_Tuuid:
 		if wk.Tuuid {
-			add("string.tuuid", "value must be a valid trimmed UUID", "this.matches("+celQuote(tuuidPattern)+")")
+			format("string.tuuid", "value must be a valid trimmed UUID", "this.matches("+celQuote(tuuidPattern)+")")
 		}
 	case *validatepb.StringRules_IpWithPrefixlen:
 		if wk.IpWithPrefixlen {
-			add("string.ip_with_prefixlen", "value must be a valid IP with prefix length", "this.isIpPrefix()")
+			format("string.ip_with_prefixlen", "value must be a valid IP with prefix length", "this.isIpPrefix()")
 		}
 	case *validatepb.StringRules_Ipv4WithPrefixlen:
 		if wk.Ipv4WithPrefixlen {
-			add("string.ipv4_with_prefixlen", "value must be a valid IPv4 with prefix length", "this.isIpPrefix(4)")
+			format("string.ipv4_with_prefixlen", "value must be a valid IPv4 with prefix length", "this.isIpPrefix(4)")
 		}
 	case *validatepb.StringRules_Ipv6WithPrefixlen:
 		if wk.Ipv6WithPrefixlen {
-			add("string.ipv6_with_prefixlen", "value must be a valid IPv6 with prefix length", "this.isIpPrefix(6)")
+			format("string.ipv6_with_prefixlen", "value must be a valid IPv6 with prefix length", "this.isIpPrefix(6)")
 		}
 	case *validatepb.StringRules_IpPrefix:
 		if wk.IpPrefix {
-			add("string.ip_prefix", "value must be a valid IP prefix", "this.isIpPrefix(true)")
+			format("string.ip_prefix", "value must be a valid IP prefix", "this.isIpPrefix(true)")
 		}
 	case *validatepb.StringRules_Ipv4Prefix:
 		if wk.Ipv4Prefix {
-			add("string.ipv4_prefix", "value must be a valid IPv4 prefix", "this.isIpPrefix(4, true)")
+			format("string.ipv4_prefix", "value must be a valid IPv4 prefix", "this.isIpPrefix(4, true)")
 		}
 	case *validatepb.StringRules_Ipv6Prefix:
 		if wk.Ipv6Prefix {
-			add("string.ipv6_prefix", "value must be a valid IPv6 prefix", "this.isIpPrefix(6, true)")
+			format("string.ipv6_prefix", "value must be a valid IPv6 prefix", "this.isIpPrefix(6, true)")
 		}
 	case *validatepb.StringRules_HostAndPort:
 		if wk.HostAndPort {
-			add("string.host_and_port", "value must be a valid host and port", "this.isHostAndPort(true)")
+			format("string.host_and_port", "value must be a valid host and port", "this.isHostAndPort(true)")
 		}
 	default:
 		return nil, fmt.Errorf("unsupported string well-known rule %T", wk)
@@ -1008,31 +1064,42 @@ func quantified(id, message string, inner []loweredRule, collection func(subject
 			idents[k] = true
 		}
 	}
-	return loweredRule{
-		id:      id,
-		message: message,
-		idents:  idents,
-		direct: func(fg *fileGen, subject string) (string, int, error) {
-			taken := map[string]bool{}
-			for k := range idents {
-				taken[k] = true
-			}
-			taken[strings.SplitN(subject, ".", 2)[0]] = true
-			v := freshTaken("v", taken)
-			parts := make([]string, 0, len(inner))
-			for _, r := range inner {
-				t, p, err := fg.renderRule(r, v)
-				if err != nil {
-					return "", 0, err
-				}
-				if len(inner) > 1 && p < precAndOperand {
-					t = "(" + t + ")"
-				}
-				parts = append(parts, t)
-			}
-			return "∀ " + v + " ∈ " + collection(subject) + ", " + strings.Join(parts, " ∧ "), 5, nil
-		},
+	rule := loweredRule{id: id, message: message, idents: idents}
+	binder := func(subject string) string {
+		taken := union(idents, map[string]bool{strings.SplitN(subject, ".", 2)[0]: true})
+		return freshTaken("v", taken)
 	}
+	rule.direct = func(fg *fileGen, subject string) (string, int, error) {
+		v := binder(subject)
+		body, err := fg.renderProps(&fieldPlan{rules: inner}, v)
+		return "∀ " + v + " ∈ " + collection(subject) + ", " + body, 5, err
+	}
+	// String formats are a oneof. Earlier constraints on the same item
+	// retain precedence, as do failures on earlier items.
+	for i, item := range inner {
+		if item.emptyID == "" {
+			continue
+		}
+		rule.emptyID = item.emptyID
+		rule.emptyFailure = func(fg *fileGen, subject string) (string, error) {
+			v := binder(subject)
+			body, err := fg.renderProps(&fieldPlan{rules: inner}, v)
+			if err != nil {
+				return "", err
+			}
+			empty := v + ".isEmpty"
+			if i > 0 {
+				before, err := fg.renderProps(&fieldPlan{rules: inner[:i]}, v)
+				if err != nil {
+					return "", err
+				}
+				empty += " && decide (" + before + ")"
+			}
+			return "(" + collection(subject) + ".find? (fun " + v + " => !decide (" + body + "))).any (fun " + v + " => " + empty + ")", nil
+		}
+		break
+	}
+	return rule
 }
 
 func innerIDs(rules []loweredRule) string {

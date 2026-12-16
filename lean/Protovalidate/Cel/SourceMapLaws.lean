@@ -318,11 +318,14 @@ theorem hashMap_find_value [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable 
 
 class KeyEquality (native : Primitives.Native) (α : Type) [BEq α] [Reflect α] : Prop where
   correct : ∀ a b : α, keyEqual native (reflect a) (reflect b) = .ok (b == a)
+  direct : ∀ a : α, mapIndex native (reflect a) = mapLookup native (reflect a)
 
 instance (native : Primitives.Native) : KeyEquality native String where
+  direct _ := rfl
   correct a b := by rw [keyEqual_reflect]; simp [ElementEquality.compare, BEq.comm]
 
 instance (native : Primitives.Native) : KeyEquality native Int64 where
+  direct _ := rfl
   correct a b := by
     rw [keyEqual_reflect]
     change Except.ok (decide (a = b)) = Except.ok (b == a)
@@ -332,6 +335,7 @@ instance (native : Primitives.Native) : KeyEquality native Int64 where
     exact eq_comm
 
 instance (native : Primitives.Native) : KeyEquality native UInt64 where
+  direct _ := rfl
   correct a b := by
     rw [keyEqual_reflect]
     change Except.ok (decide (a = b)) = Except.ok (b == a)
@@ -341,13 +345,15 @@ instance (native : Primitives.Native) : KeyEquality native UInt64 where
     exact eq_comm
 
 instance (native : Primitives.Native) : KeyEquality native Bool where
+  direct _ := rfl
   correct a b := by rw [keyEqual_reflect]; simp [ElementEquality.compare, BEq.comm]
 
 theorem hashMap_index_represents (native : Primitives.Native)
     [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α] [Reflect α] [Reflect β]
     [KeyEquality native α] (value : Std.HashMap α β) (key : α) :
     RepresentsValue (value[key]?) (Source.index native (reflect value) (reflect key)) := by
-  rw [← hashMap_find_value]
+  change RepresentsValue _ (mapIndex native (reflect key) _)
+  rw [← hashMap_find_value, KeyEquality.direct]
   exact mapLookup_represents native (KeyEquality.correct (native := native)) key value.toList
 
 instance (native : Primitives.Native)
@@ -366,6 +372,8 @@ theorem checked_hashMap_index_represents (native : Primitives.Native)
     (value : Std.HashMap α β) (key : γ) :
     RepresentsValue (if widen (narrow key) == key then value[narrow key]? else none)
       (Source.index native (reflect value) (reflect key)) := by
+  change RepresentsValue _ (mapIndex native (reflect key) _)
+  rw [KeyEquality.direct]
   have lookup := mapLookup_represents native (KeyEquality.correct (native := native)) key
     (value.toList.map fun (a, b) => (widen a, b))
   simp only [List.find?_map, List.map_map, Option.map_map, Function.comp_def, observed] at lookup
@@ -495,6 +503,50 @@ instance (native : Primitives.Native) [Reflect β] :
     converted_map_index native value.toList key (Cel.toIntOk key) (Cel.toInt key)
       (fun candidate => by rw [← Primitives.reflect_int32_widen]; exact unsigned_key_signed native key _)
       (Index.correct (native := native) value (Cel.toInt key))
+
+/-- Lift the two checked integer lookups through the lossless double
+conversion. This applies to direct maps and to map expressions. -/
+theorem double_map_index (native : Primitives.Native) [Reflect α] [Reflect β]
+    [Index native α Int64 β] [Index native α UInt64 β] (value : α)
+    (entries : List (Value × Value)) (observed : reflect value = .map entries) (key : Float) :
+    RepresentsValue (Cel.Numeric.lookupDouble? key
+      (Index.run (native := native) value) (Index.run (native := native) value))
+      (Source.index native (reflect value) (reflect key)) := by
+  rw [observed]
+  change RepresentsValue _ (mapIndex native (.double key.toBits) entries)
+  simp only [Cel.Numeric.lookupDouble?, mapIndex]
+  cases Cel.Numeric.doubleKey? key.toBits with
+  | none => exact RepresentsValue.error _
+  | some converted =>
+    cases converted with
+    | inl i =>
+      have correct := Index.correct (native := native) value i
+      rw [observed] at correct
+      exact correct
+    | inr u =>
+      have correct := Index.correct (native := native) value u
+      rw [observed] at correct
+      exact correct
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap Int64 β) Float β where
+  run := Cel.lookupDoubleInt64?
+  correct value := double_map_index native value _ rfl
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap Int32 β) Float β where
+  run := Cel.lookupDoubleInt32?
+  correct value := double_map_index native value _ rfl
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap UInt64 β) Float β where
+  run := Cel.lookupDoubleUInt64?
+  correct value := double_map_index native value _ rfl
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (Std.HashMap UInt32 β) Float β where
+  run := Cel.lookupDoubleUInt32?
+  correct value := double_map_index native value _ rfl
 
 def all [Reflect α] [Reflect β] [Elements β α]
     (receiver : ValueCertificate native environment fuel receiverSource β)

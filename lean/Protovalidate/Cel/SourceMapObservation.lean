@@ -47,7 +47,8 @@ theorem MapObservation.index_represents (native : Primitives.Native)
     RepresentsValue (value[key]?) (Source.index native
       (.map (observation.entries.map fun (key, contents) => (reflect key, reflect contents)))
       (reflect key)) := by
-  rw [← observation.lookup key]
+  change RepresentsValue _ (mapIndex native (reflect key) _)
+  rw [← observation.lookup key, KeyEquality.direct]
   exact mapLookup_represents native (KeyEquality.correct (native := native)) key observation.entries
 
 theorem MapObservation.membership_represents (native : Primitives.Native)
@@ -404,6 +405,16 @@ instance (native : Primitives.Native) [Reflect β] :
   correct receiver key :=
     converted_map_index native receiver.observation.entries key (Cel.toIntOk key) (Cel.toInt key)
       (unsigned_key_signed native key) (Index.correct (native := native) receiver (Cel.toInt key))
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (ObservedMap Int64 β) Float β where
+  run receiver := Cel.lookupDoubleInt64? receiver.value
+  correct receiver := double_map_index native receiver _ rfl
+
+instance (native : Primitives.Native) [Reflect β] :
+    Index native (ObservedMap UInt64 β) Float β where
+  run receiver := Cel.lookupDoubleUInt64? receiver.value
+  correct receiver := double_map_index native receiver _ rfl
 
 instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
     [Reflect α] [Reflect β] : Unary native .size (ObservedMap α β) Int64 where

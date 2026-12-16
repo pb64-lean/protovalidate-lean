@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/cel-go/cel"
@@ -41,6 +43,135 @@ func evaluated(name, expression, leanType, leanValue string, domain celtolean.Pa
 	return sample{name, expression, leanType, leanValue, domain, result}
 }
 
+func (s sample) emit(opts celtolean.Options) {
+	got, err := celtolean.Translate(s.expression, opts)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, s.name, err)
+		os.Exit(1)
+	}
+	fmt.Printf("def %s (%s : %s) : Bool := decide (%s)\n", s.name, got.Var, s.leanType, got.Lean)
+}
+
+// Compare compilation itself, including rejected patterns that cannot go
+// through the literal gate. Both acceptance and labels come directly from
+// Go regexp, independently of the generator's parser and probe walk.
+func emitRegexCases() {
+	nested := func(n int, body string) string {
+		return strings.Repeat("(", n) + body + strings.Repeat(")", n)
+	}
+	fixed := strings.Repeat(".{2}", 8)
+	repeatedDots := func(n int) string {
+		return "(?:(?:" + strings.Repeat(".", n) + "){500}){2}"
+	}
+	largeBranch := "h(" + strings.Repeat(".{512}", 13) + ")"
+	// A single literal is charged on input, at concat and alternate,
+	// and three more times per non-capturing parenthesis pair.
+	grouped := func(body string) string {
+		return strings.Repeat("(?:", 1000) + body + strings.Repeat(")", 1000)
+	}
+	long := strings.Repeat("a", 11200)
+	// The repeat prevents the final concat from re-pushing a literal.
+	// 3001 * 11181 + 251 = 33554432, exactly maxRunes.
+	atLimit := grouped(strings.Repeat("a", 11181)) + "{0}" + strings.Repeat("b", 251)
+	var sparse []string
+	for i := range 5600 {
+		sparse = append(sparse, string(rune(0x4e00+2*i)))
+	}
+	patterns := []string{
+		grouped(long), grouped(strings.Repeat("é", 11173)), grouped(strings.Repeat("é", 11174)),
+		atLimit, atLimit + "b",
+		// Captures, quantifiers and multi-rune alternatives have no root
+		// rune slice. A later {0} cannot undo charges already incurred.
+		grouped("(" + long + ")"), grouped(long + "+"), grouped(long + "|b"), grouped(long) + "{0}",
+		grouped("[" + strings.Join(sparse, "") + "]"), grouped(strings.Join(sparse, "|")),
+		// Flags remain outside the Lean grammar. Go rejects this one for size.
+		strings.Repeat("(?i:", 1000) + long + strings.Repeat(")", 1000),
+		nested(999, "a"), nested(1000, "a"),
+		nested(999, "a|b"), nested(999, "abc"),
+		nested(998, "a+"), nested(999, "a+"),
+		nested(998, "a|bc"), nested(999, "a|bc"),
+		nested(996, "ab|a"), nested(998, "ab|a"),
+		nested(998, "a(?:)"), nested(999, "a(?:)"),
+		nested(998, "^a$"), nested(999, "^a$"),
+		// Go merges single-rune alternatives before flattening a nested
+		// alternation. The identical classes then factor into a concat.
+		nested(994, "a|b|(?:a|b|zz)"),
+		nested(998, "a|b|(?:a|b|zz)"),
+		nested(998, "(?:zz|a|b)|a|b"),
+		nested(998, "[ab]|(?:(?:a|b)|zz)"),
+		nested(998, "a|b|(?:a|b|(?:a|b|zz))"),
+		nested(985, ".....x|.....y"),
+		// Go factors each common dot or fixed repeat into a separate concat.
+		// Each of the following four patterns reaches height 1001.
+		nested(995, ".....x|.....y"),
+		nested(990, "..........x|..........y"),
+		nested(987, "..........x|..........y|.....z|.z|z"),
+		nested(991, fixed+"x|"+fixed+"y"),
+		repeatedDots(3356), // 3,356,000 instructions, above Go's 3,355,443 limit
+		// Go checks subexpressions before an outer {0}. Exercise both
+		// sides of the exact boundary without running a 3M-instruction VM.
+		"(?:" + repeatedDots(3355) + "a{443}){0}",
+		"(?:" + repeatedDots(3355) + "a{444}){0}",
+		// Go 1.25.5 can retain a large cached size when factoring a new
+		// alternative, or replacing a literal group with a singleton class.
+		"(?:" + strings.Repeat(largeBranch+"|", 3) + largeBranch + ")(?:ab|ac){512}",
+		"(?:x{512}x{512}x{512}){0}a(?:" + strings.Repeat("q", 6554) + ")[a]{512}",
+		"^(foo|bar|cat|dog|rat|bat|hat){2}$",
+		strings.Repeat("(?:foo|bar){2}", 5),
+		"^x{4}(?:AA|AB|AC|AD|AE|AF|AG|AH|AI|AJ|AK){2}$",
+		strings.Repeat("(?:", 1000) + "a" + strings.Repeat(")", 1000),
+		"^(foo|)(^bar|baz)$", "^(cat|x{02}|dog)$", "a{3,2}", "(a{50}){21}",
+		"[Aa]{2", "B.|[aA]{2", "[Aa].|[Aa]x", "[Δδ]", "[aA-Z]|zz",
+		`^([^\x00-\x{d7ff}\x{e000}-\x{10ffff}](a|b){4}|x)$`,
+		"^.*$", `^[^\d]+$`, `^\x{1F600}$`, `[\w\s]+`, `\x00`,
+	}
+	inputs := []string{"", "a", "b", "abc", "aa", "foo", "bar", "foobaz", "x{02}", "xx", "dog", "9", "😀", "a\nb", "\x00", "aaaaax", "a{2", "A{2", "δ", "x"}
+	var literals []string
+	for _, input := range inputs {
+		literals = append(literals, celtolean.LeanString(input))
+	}
+	fmt.Println("def checkRegexes : IO Unit := do")
+	// Go 1.25.5 drops the fold on the second branch. Check its exact
+	// answer as well as the two independent subset rejections.
+	const mixed, input = "A.|[Aa]{2", "a{2"
+	if celtolean.RegexAccepted(mixed) == nil {
+		panic("accepted mixed case folding: " + mixed)
+	}
+	fmt.Printf(`  let mixed := %s
+  unless !Cel.Regex.accepts mixed && Cel.regexMatch %s mixed == %t do
+    throw (IO.userError "mixed case folding mismatch")
+`, celtolean.LeanString(mixed), celtolean.LeanString(input), regexp.MustCompile(mixed).MatchString(input))
+	fmt.Printf("  let inputs := #[%s]\n", strings.Join(literals, ", "))
+	fmt.Println("  let cases : Array (String × Option (Array Bool)) := #[")
+	for i, pattern := range patterns {
+		if i > 0 {
+			fmt.Println(",")
+		}
+		re, err := regexp.Compile(pattern)
+		if (celtolean.RegexAccepted(pattern) == nil) != (err == nil) {
+			panic("regex gate disagrees with regexp.Compile for " + pattern)
+		}
+		if err != nil {
+			fmt.Printf("    (%s, none)", celtolean.LeanString(pattern))
+			continue
+		}
+		var labels []string
+		for _, input := range inputs {
+			labels = append(labels, fmt.Sprint(re.MatchString(input)))
+		}
+		fmt.Printf("    (%s, some #[%s])", celtolean.LeanString(pattern), strings.Join(labels, ", "))
+	}
+	fmt.Print(`
+  ]
+  for (pattern, expected) in cases do
+    let actual := (Cel.Regex.compile pattern).toOption.map fun (prog, entry) =>
+      inputs.map (Cel.Regex.search prog entry)
+    unless actual == expected && Cel.Regex.accepts pattern == expected.isSome do
+      throw (IO.userError s!"regex mismatch for {pattern}: expected {expected}, got {actual}")
+
+`)
+}
+
 func main() {
 	innerRows := func(qty uint32) map[string]any {
 		return map[string]any{"tag": "t", "rows": []map[string]map[string]uint32{{"inner": {"qty": qty}}}}
@@ -51,6 +182,8 @@ func main() {
 		}
 		return types.Int(a).Divide(types.Int(b))
 	}
+	// A long whole part exercises Go's two different decimal point counters.
+	longWhole := "1" + strings.Repeat("0", 1000)
 	samples := []sample{
 		evaluated("subtraction_not_natural", "1 - 2 == 0", "Int64", "0", celtolean.PathInt64, int64(0)),
 		evaluated("subtraction_negative", "1 - 2 == -1", "Int64", "0", celtolean.PathInt64, int64(0)),
@@ -173,6 +306,14 @@ func main() {
 		evaluated("map_int32_dyn_negated", "!(this[dyn(2147483648u)] == 'foo')", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(-2147483648, "foo")])`, 0, map[int32]string{math.MinInt32: "foo"}),
 		evaluated("map_uint64_dyn_max", "this[dyn(9223372036854775807)] == 'foo'", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(9223372036854775807, "foo")])`, 0, map[uint64]string{math.MaxInt64: "foo"}),
 		evaluated("map_uint64_dyn_negative", "!(this[dyn(-1)] == 'bar')", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(18446744073709551615, "foo")])`, 0, map[uint64]string{math.MaxUint64: "foo"}),
+		evaluated("map_int64_double_zero", "this[dyn(0.0)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[int64]string{0: "foo"}),
+		evaluated("map_int64_double_negative", "this[dyn(-1.0)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(-1, "foo")])`, 0, map[int64]string{-1: "foo"}),
+		evaluated("map_int64_double_fraction", "!(this[dyn(0.5)] == 'bar')", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[int64]string{0: "foo"}),
+		evaluated("map_int64_double_no_round", "this[dyn(9007199254740992.0)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(9007199254740993, "foo")])`, 0, map[int64]string{9007199254740993: "foo"}),
+		evaluated("map_int64_double_min", "this[dyn(-9223372036854775808.0)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(-9223372036854775808, "foo")])`, 0, map[int64]string{math.MinInt64: "foo"}),
+		evaluated("map_uint64_double_large", "this[dyn(9223372036854775808.0)] == 'foo'", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(9223372036854775808, "foo")])`, 0, map[uint64]string{1 << 63: "foo"}),
+		evaluated("map_int32_double_negative", "this[dyn(-2.0)] == 'foo'", "Std.HashMap Int32 String", `(Std.HashMap.ofList [(-2, "foo")])`, 0, map[int32]string{-2: "foo"}),
+		evaluated("map_uint32_double_high", "this[dyn(4294967296.0)] == 'foo'", "Std.HashMap UInt32 String", `(Std.HashMap.ofList [(0, "foo")])`, 0, map[uint32]string{0: "foo"}),
 		evaluated("map_int64_dyn_max", "this[dyn(9223372036854775807u)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(9223372036854775807, "foo")])`, 0, map[int64]string{math.MaxInt64: "foo"}),
 		evaluated("map_int64_dyn_high", "this[dyn(9223372036854775808u)] == 'foo'", "Std.HashMap Int64 String", `(Std.HashMap.ofList [(-9223372036854775808, "foo")])`, 0, map[int64]string{math.MinInt64: "foo"}),
 		evaluated("list_int32_index", "['foo'][this] == 'foo'", "Int32", "0", 0, int32(0)),
@@ -277,6 +418,27 @@ func main() {
 		evaluated("filtered_map_selected_error", "this.map(v, v == 0, 1 / v).size() == 1", "Array Int64", "#[0, 1]", 0, []int64{0, 1}),
 		evaluated("computed_negative_index", "this[this.size() - 2] == 1", "Array Int64", "#[1]", 0, []int64{1}),
 		evaluated("computed_last_index", "this[this.size() - 1] == 1", "Array Int64", "#[1]", 0, []int64{1}),
+		evaluated("dynamic_double_index", "this[dyn(0.0)] == 1", "Array Int64", "#[1]", 0, []int64{1}),
+		evaluated("dynamic_uint_index", "this[dyn(1u)] == 2", "Array Int64", "#[1, 2]", 0, []int64{1, 2}),
+		evaluated("list_dynamic_uint_index", "this[dyn(1u)] == 'ok'", "List String", `["", "ok"]`, 0, []string{"", "ok"}),
+		evaluated("list_dynamic_double_index", "this[dyn(1.0)] == 'ok'", "List String", `["", "ok"]`, 0, []string{"", "ok"}),
+		evaluated("dynamic_fractional_index", "!(this[dyn(0.5)] == 2)", "Array Int64", "#[1]", 0, []int64{1}),
+		evaluated("dynamic_oversized_index", "this[dyn(9223372036854775808u)] == 1", "Array Int64", "#[1]", 0, []int64{1}),
+		evaluated("bytes_order", "this > b'abc'", "ByteArray", "(ByteArray.mk #[0xff])", 0, []byte{255}),
+		evaluated("bytes_identity", "bytes(this) == this", "ByteArray", "(ByteArray.mk #[0xff])", 0, []byte{255}),
+		evaluated("dynamic_non_null", "dyn(this) != null", "Int64", "0", celtolean.PathInt64, int64(0)),
+		evaluated("timestamp_equal_unknown", "this == timestamp('1970-01-01T00:00:00Z')", "Cel.Timestamp", "({ «Unknown.Fields» := Std.HashMap.ofList [(9, #[.VARINT 42])] } : Cel.Timestamp)", 0, time.Unix(0, 0).UTC()),
+		evaluated("duration_equal_unknown", "this == duration('1s')", "Cel.Duration", "({ seconds := 1, «Unknown.Fields» := Std.HashMap.ofList [(9, #[.VARINT 42])] } : Cel.Duration)", 0, time.Second),
+		evaluated("double_string_literal", `double('1.5') == 1.5`, "String", `""`, 0, ""),
+		evaluated("double_string_decimal", `double(this) == 1.5`, "String", `"+1_5e-1"`, 0, "+1_5e-1"),
+		evaluated("double_string_hex", `double(this) == 1.5`, "String", `"0X_1.8P0"`, 0, "0X_1.8P0"),
+		evaluated("double_string_invalid", `double(this) == 0.0`, "String", `" 0"`, 0, " 0"),
+		evaluated("double_string_infinite", `double(this) < 0.0`, "String", `"-Infinity"`, 0, "-Infinity"),
+		evaluated("double_string_nan", `double(this) != 0.0`, "String", `"nAn"`, 0, "nAn"),
+		evaluated("double_string_overflow", `double(this) >= 0.0`, "String", `"1e309"`, 0, "1e309"),
+		evaluated("double_string_underflow", `double(this) == 0.0`, "String", `"1e-99999"`, 0, "1e-99999"),
+		evaluated("double_string_long_fallback", `double(this) == 1e-201`, "String", celtolean.LeanString(longWhole+"e-1000"), 0, longWhole+"e-1000"),
+		evaluated("double_string_long_fast", `double(this) == 1e18`, "String", celtolean.LeanString(longWhole+"e-982"), 0, longWhole+"e-982"),
 		evaluated("string_float_fraction", `string(this) == "1.5"`, "Float", "1.5", celtolean.PathDouble, 1.5),
 		evaluated("string_float_integral", `string(this) == "1"`, "Float", "1.0", celtolean.PathDouble, 1.0),
 		evaluated("string_float_small", `string(this) == "1e-07"`, "Float", "(Float.ofBits 4502148214488346440)", celtolean.PathDouble, 1e-7),
@@ -314,8 +476,16 @@ func main() {
 		evaluated("duration_uint64_sum", `duration(this) <= duration("0s")`, "String", `"9223372036854775808ns9223372036854775808ns"`, 0, "9223372036854775808ns9223372036854775808ns"),
 		evaluated("timestamp_add_overflow", `this + duration("1s") > this`, "Cel.Timestamp", "(Cel.Timestamp.mk 253402300799 0)", 0, time.Unix(253402300799, 0).UTC()),
 		evaluated("timestamp_sub_duration_overflow", `this - timestamp("0001-01-01T00:00:00Z") > duration("0s")`, "Cel.Timestamp", "(Cel.Timestamp.mk 253402300799 0)", 0, time.Unix(253402300799, 0).UTC()),
+		evaluated("timestamp_sub_min_duration", `this - duration("-9223372036854775808ns") > this`, "Cel.Timestamp", "(Cel.Timestamp.mk 0 0)", 0, time.Unix(0, 0).UTC()),
+		evaluated("timestamp_sub_negatable_duration", `this - duration("-9223372036854775807ns") > this`, "Cel.Timestamp", "(Cel.Timestamp.mk 0 0)", 0, time.Unix(0, 0).UTC()),
+		// Both exact differences fit in int64, but the whole seconds overflow before adding the nanos.
+		evaluated("timestamp_diff_seconds_overflow", `this - timestamp("1970-01-01T00:00:00.145224193Z") > duration("0s")`, "Cel.Timestamp", "(Cel.Timestamp.mk 9223372037 0)", 0, time.Unix(9223372037, 0).UTC()),
+		evaluated("timestamp_diff_seconds_underflow", `this - timestamp("1970-01-01T00:00:00Z") < duration("0s")`, "Cel.Timestamp", "(Cel.Timestamp.mk (-9223372037) 145224192)", 0, time.Unix(-9223372037, 145224192).UTC()),
 		evaluated("duration_add_overflow", `this + duration("1ns") > this`, "Cel.Duration", "(Cel.Duration.mk 9223372036 854775807)", 0, time.Duration(math.MaxInt64)),
 		evaluated("duration_sub_overflow", `duration("0s") - this > duration("0s")`, "Cel.Duration", "(Cel.Duration.mk (-9223372036) (-854775808))", 0, time.Duration(math.MinInt64)),
+		// Only the root message is classified. Lean must infer the map lookup.
+		evaluated("sparse_uint_map", "this.labels[1u] == 'ok'", "SparseLabels",
+			`{ labels := Std.HashMap.ofList [(1, "ok")] }`, celtolean.PathMessage, map[string]any{"labels": map[uint64]string{1: "ok"}}),
 	}
 	// An unselected error must not affect the null branch. Negating equality
 	// distinguishes a selected CEL error from an ordinary false result.
@@ -345,6 +515,8 @@ def Row.innerD (row : Row α) : Inner := row.inner.getD default
 structure Batch (α : Type) where
   tag : String
   rows : Array (Row α)
+structure SparseLabels where
+  labels : Std.HashMap UInt64 String
 
 `)
 	for _, s := range samples {
@@ -356,15 +528,24 @@ structure Batch (α : Type) where
 				"rows[*].inner": celtolean.PathMessage, "rows[*].inner.qty": celtolean.PathUInt32,
 			}
 		}
-		got, err := celtolean.Translate(s.expression, opts)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, s.name, err)
-			os.Exit(1)
-		}
-		fmt.Printf("def %s (%s : %s) : Bool := decide (%s)\n", s.name, got.Var, s.leanType, got.Lean)
+		s.emit(opts)
+	}
+	// Single-expression cel2lean has no descriptor. Only Lean sees the type
+	// of this, while a literal sequence is known even to the translator.
+	for _, s := range []sample{
+		evaluated("standalone_uint_map", "this[1u] == 'ok'", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(1, "ok")])`, 0, map[uint64]string{1: "ok"}),
+		evaluated("standalone_uint_map_missing", "!(this[1u] == 'ok')", "Std.HashMap UInt64 String", `(Std.HashMap.ofList [(2, "ok")])`, 0, map[uint64]string{2: "ok"}),
+		evaluated("standalone_uint_position", "['', 'ok'][dyn(1u)] == 'ok'", "String", `""`, 0, ""),
+	} {
+		s.emit(celtolean.Options{})
+		samples = append(samples, s)
 	}
 	decimalBits := []uint64{0, 1, 2, 1<<52 - 1, 1 << 52, 1<<52 + 1, 1 << 63, 1<<63 + 1,
 		0x7fefffffffffffff, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000001}
+	// Cover every binary64 power of two, including the asymmetric rounding interval at 2^89.
+	for exponent := -1074; exponent <= 1023; exponent++ {
+		decimalBits = append(decimalBits, math.Float64bits(math.Ldexp(1, exponent)))
+	}
 	for _, value := range []float64{1e-7, 1e-6, 1e-5, 1e-4, 1e5, 1e6, 1e7, 1.0, 1.5, math.Pi, math.MaxFloat64} {
 		bits := math.Float64bits(value)
 		decimalBits = append(decimalBits, bits-1, bits, bits+1)
@@ -374,6 +555,17 @@ structure Batch (α : Type) where
 		state = state*6364136223846793005 + 1442695040888963407
 		decimalBits = append(decimalBits, state)
 	}
+	fmt.Print(`
+def checkDecimals (cases : Array (UInt64 × String)) : IO Unit := do
+  for (bits, expected) in cases do
+    let actual := Cel.toString (Float.ofBits bits)
+    unless actual == expected do
+      throw (IO.userError s!"decimal {bits}: expected {expected}, got {actual}")
+    -- Formatting discards the sign and payload of NaN. Lean uses its canonical NaN.
+    let parsed := if expected == "NaN" then 0x7ff8000000000000 else bits
+    unless Cel.Decimal.parseBits? expected == some parsed do
+      throw (IO.userError s!"double({expected}) should have bits {parsed}")
+`)
 	for start := 0; start < len(decimalBits); start += 64 {
 		fmt.Printf("\ndef decimalCases%d : Array (UInt64 × String) := #[\n", start/64)
 		for i := start; i < start+64 && i < len(decimalBits); i++ {
@@ -411,15 +603,16 @@ structure Batch (α : Type) where
 			fmt.Printf("  unless %s %s == %t do\n    throw (IO.userError %s)\n", s.name, s.leanValue, s.want == types.True, celtolean.LeanString(s.name))
 		}
 	}
+	// Elaborate the actual probe battery for a 131072-byte minimum match.
+	fmt.Println(celtolean.RegexGuard("^(?:" + strings.Repeat("x", 256) + "){512}$"))
+	emitRegexCases()
 	fmt.Println("\nend SemanticCorpus\n\ndef main : IO Unit := do")
+	fmt.Println("  SemanticCorpus.checkRegexes")
 	for start := 0; start < len(samples); start += 64 {
 		fmt.Printf("  SemanticCorpus.checkSamples%d\n", start/64)
 	}
 	for start := 0; start < len(decimalBits); start += 64 {
-		fmt.Printf("  for (bits, expected) in SemanticCorpus.decimalCases%d do\n", start/64)
-		fmt.Println("    let actual := Cel.toString (Float.ofBits bits)")
-		fmt.Println("    unless actual == expected do")
-		fmt.Println(`      throw (IO.userError s!"decimal {bits}: expected {expected}, got {actual}")`)
+		fmt.Printf("  SemanticCorpus.checkDecimals SemanticCorpus.decimalCases%d\n", start/64)
 	}
 	for start := 0; start < len(integerMagnitudes); start += 64 {
 		fmt.Printf("  for (magnitude, expected) in SemanticCorpus.integerCases%d do\n", start/64)

@@ -2,6 +2,8 @@ package celtolean
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -9,6 +11,58 @@ import (
 	"github.com/google/cel-go/common/ast"
 	"github.com/google/cel-go/common/types"
 )
+
+// Keep a chain of message fields together, leaving indexing and map
+// selection to the receiver's lookup guards. A computed map can carry its
+// values' descriptor views, so inspect the receiver before using a view.
+// Count only dyn calls between fields in the chain. Wrappers around the
+// receiver are evaluated by its own certificate.
+func (t *translator) selectionPath(field ast.Expr, presence bool) ([]ast.Expr, int) {
+	path := []ast.Expr{field}
+	dynDepth := 0
+	for {
+		parent, depth := unwrapDynDepth(field.AsSelect().Operand())
+		if parent.Kind() != ast.SelectKind {
+			break
+		}
+		operand := parent.AsSelect().Operand()
+		if t.origins[operand.ID()].key != nil || t.exprTypes[operand.ID()].key != nil {
+			break
+		}
+		if presence {
+			typ := t.originType(t.origins[parent.ID()])
+			if !typ.isMessage() || typ.view == nil || t.isThisField(parent.AsSelect()) {
+				break
+			}
+			key, direct := t.pathOf(parent)
+			if _, mapped := t.pathFields[key]; direct && mapped {
+				break
+			}
+		}
+		path = append(path, parent)
+		dynDepth += depth
+		field = parent
+	}
+	slices.Reverse(path)
+	return path, dynDepth
+}
+
+// Both the executable predicate and hasPath certificate inspect storage.
+// A missing ancestor makes presence false without constructing a default.
+func (t *translator) presenceText(receiver string, path []ast.Expr) string {
+	field := path[0]
+	name := field.AsSelect().FieldName()
+	view := t.originType(t.origins[field.ID()]).view
+	if len(path) == 1 {
+		return view.presence(receiver, name)
+	}
+	parent := freshName("parent", t.ambient)
+	inner := t.presenceText(parent, path[1:])
+	if view.Oneof != "" {
+		return "(match " + receiver + "." + leanIdent(view.Oneof) + " with | some (." + ProtoFieldIdent(name) + " " + parent + ") => " + inner + " | _ => false)"
+	}
+	return "(match " + receiver + "." + ProtoFieldIdent(name) + " with | none => false | some " + parent + " => " + inner + ")"
+}
 
 // function translates CEL standard-library and protovalidate-extension calls.
 // Macros (all/exists/exists_one/map/filter/has) arrive here as plain calls
@@ -59,11 +113,14 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 			}
 			return piece{text: text, prec: precAtom, kind: kBool}, nil
 		}
-		// Elsewhere the target is a base-message field or oneof member:
-		// presence delegates to the generated has_<field> predicate, which
-		// encodes CEL's per-category semantics (case test, isSome, non-empty,
-		// non-default). Intermediate path hops default-traverse as usual.
-		op, err := t.selectOperand(sel)
+		// Project from the actual receiver, preserving any lookup guards.
+		// Only descriptor-free translations need the generated has_ helper.
+		typ := t.originType(t.origins[args[0].ID()])
+		path := []ast.Expr{args[0]}
+		if typ.view != nil {
+			path, _ = t.selectionPath(args[0], true)
+		}
+		op, err := t.selectOperand(path[0].AsSelect())
 		if err != nil {
 			return piece{}, err
 		}
@@ -72,10 +129,13 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 			text := "(" + op.at(precApp+1) + "[" + leanString(sel.FieldName()) + "]?).isSome"
 			return piece{text: text, prec: precAtom, kind: kBool, guards: op.guards}, nil
 		}
-		if t.comparingNull && t.originType(t.origins[args[0].ID()]).carrier() == "" {
+		if typ.view != nil {
+			return piece{text: t.presenceText(op.at(precApp+1), path), prec: precAtom, kind: kBool, guards: op.guards}, nil
+		}
+		if t.comparingNull && typ.carrier() == "" {
 			return piece{}, fmt.Errorf("unsupported: unresolved field in has()")
 		}
-		text := op.at(precApp+1) + "." + leanIdent("has_"+sel.FieldName())
+		text := op.at(precApp+1) + "." + leanIdent("has_"+protoFieldName(sel.FieldName()))
 		return piece{text: text, prec: precAtom, kind: kBool, guards: op.guards}, nil
 	}
 
@@ -151,6 +211,9 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 	switch fn {
 	case "int", "uint", "double", "string":
 		recv = t.numericValue(recv)
+		if t.exprTypes != nil {
+			t.exprTypes[recvExpr.ID()] = recv.valueType
+		}
 	}
 
 	switch {
@@ -207,22 +270,21 @@ func (t *translator) function(c ast.CallExpr) (piece, error) {
 		p.dom = domU64
 		return p, nil
 	case fn == "double" && len(rest) == 0:
-		// Lean's ToDouble instances cover numeric inputs only. Use CEL's
-		// own conversion for string literals. On failure the Float is
-		// unreachable, but its guard must stay local to the selected arm.
-		if t.comparingNull && recv.dom == nil {
-			lit, ok := stringLiteral(unwrapDyn(recvExpr))
-			if !ok {
-				return piece{}, fmt.Errorf("unsupported: double() in a null comparison requires a numeric value or a string literal")
-			}
-			value, valid := types.String(lit).ConvertToType(types.DoubleType).(types.Double)
-			p := atom(leanFloat(float64(value)), kTerm).typed(valueType{dom: domF64})
+		// Fold direct literals with CEL-Go. The source certificate checks
+		// the resulting bits against the Lean parser, including parse errors.
+		if lit, ok := stringLiteral(recvExpr); ok {
+			value, valid := parseDouble(lit)
+			p := atom(leanFloat(value), kTerm).typed(valueType{dom: domF64})
 			if !valid {
 				p.guards = []guard{t.newGuard("False")}
 			}
 			return p, nil
 		}
 		p := celApp("toDouble", kTerm)
+		// A caller without descriptor metadata may supply a String later.
+		if recv.dom == nil {
+			p.guards = append(p.guards, t.newGuard("Cel.toDoubleOk "+recv.at(precApp+1)))
+		}
 		p.dom = domF64
 		return p, nil
 	case fn == "bool" && len(rest) == 0:
@@ -361,6 +423,15 @@ func stringLiteral(e ast.Expr) (string, bool) {
 	return "", false
 }
 
+func parseDouble(text string) (float64, bool) {
+	value, valid := types.String(text).ConvertToType(types.DoubleType).(types.Double)
+	// Lean's logical Float model identifies all NaNs with this quiet NaN.
+	if math.IsNaN(float64(value)) {
+		return math.Float64frombits(0x7ff8000000000000), valid
+	}
+	return float64(value), valid
+}
+
 // leanIntArg renders a signed integer as an application argument (negative
 // values need parentheses in argument position).
 func leanIntArg(v int64) string {
@@ -444,9 +515,7 @@ func (t *translator) macro(fn string, c ast.CallExpr) (piece, error) {
 	// inherits their descriptor typing: literals it meets are range-checked
 	// against the element domain and enum elements get their integer view.
 	_, direct := t.pathOf(c.Target())
-	if recv.list {
-		recv.text, recv.prec, recv.list = recv.at(precApp+1)+".toArray", precAtom, false
-	}
+	recv = recv.asArray()
 	if recv.key != nil && (recv.key.dom != nil || (fn != "all" && fn != "exists")) {
 		// Map comprehensions iterate over keys. Array operations on the
 		// resulting sequence must not dispatch to HashMap.map or filter.

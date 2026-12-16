@@ -73,6 +73,10 @@ type Options struct {
 	// not the raw Option/sum field stored by the Lean base message.
 	PathFields map[string]ThisField
 
+	// FieldViews describes protobuf field storage independently of the
+	// receiver expression, including comprehension variables and lookups.
+	FieldViews map[string]FieldView
+
 	// PathAttrs supplies proto-descriptor knowledge for value paths rooted
 	// at `this` (dotted CEL paths, "" denoting `this` itself), letting the
 	// otherwise type-free translation handle constructs whose Lean rendering
@@ -138,6 +142,35 @@ const (
 	PathTimestamp    // Cel.Timestamp (google.protobuf.Timestamp)
 )
 
+// FieldView describes a protobuf field on a base message. Implicit fields
+// store the value directly. Options and oneofs provide a default payload.
+type FieldView struct {
+	Default          string
+	Oneof            string
+	ImplicitPresence string // Lean predicate on the base message for a directly stored field
+}
+
+func (v FieldView) value(receiver, name string) string {
+	if v.Oneof != "" {
+		return "(match " + receiver + "." + leanIdent(v.Oneof) + " with | some (." + ProtoFieldIdent(name) + " item) => item | _ => " + v.Default + ")"
+	}
+	raw := receiver + "." + ProtoFieldIdent(name)
+	if v.ImplicitPresence != "" {
+		return raw
+	}
+	return "(" + raw + ".getD " + v.Default + ")"
+}
+
+func (v FieldView) presence(receiver, name string) string {
+	if v.Oneof != "" {
+		return "(" + receiver + "." + leanIdent(v.Oneof) + ".any (· matches ." + ProtoFieldIdent(name) + " _))"
+	}
+	if v.ImplicitPresence != "" {
+		return "(" + v.ImplicitPresence + " " + receiver + ")"
+	}
+	return receiver + "." + ProtoFieldIdent(name) + ".isSome"
+}
+
 // ThisField describes how a message field is reachable in ThisFields mode.
 type ThisField struct {
 	// Text is the Lean expression for the field's value (atomic, e.g.
@@ -168,7 +201,7 @@ type Result struct {
 	Prec int `json:"prec"`
 	// Regexes lists the literal regex patterns occurring in the expression
 	// (each already vetted by RegexAccepted); codegen emits a compile-time
-	// `#guard Cel.Regex.accepts "..."` per pattern so the Lean build fails if
+	// `#guard` checking `Cel.Regex.accepts` per pattern so the Lean build fails if
 	// the runtime engine would not accept it.
 	Regexes []string `json:"regexes,omitempty"`
 	// Warnings notes semantic caveats of the translation (presence semantics
@@ -223,17 +256,27 @@ func newTranslator(root ast.Expr, opts Options, evaluationTimestamp string) *tra
 			reserveNames(ambient, field.Has)
 		}
 	}
+	for _, view := range opts.FieldViews {
+		reserveNames(ambient, view.Default)
+		reserveNames(ambient, view.ImplicitPresence)
+	}
 	for name := range ambient {
 		used[name] = true
 	}
 	analysis := analyzePaths(root)
+	pathTypes := descriptorTypes(opts.PathAttrs, opts.MessageTypes, analysis.paths)
+	for path, view := range opts.FieldViews {
+		if typ := pathTypes[path]; typ != nil {
+			typ.view = &view
+		}
+	}
 	return &translator{
 		varName:             varName,
 		evaluationTimestamp: evaluationTimestamp,
 		ambient:             ambient,
 		thisFields:          opts.ThisFields,
 		pathFields:          opts.PathFields,
-		pathTypes:           descriptorTypes(opts.PathAttrs, opts.MessageTypes, analysis.paths),
+		pathTypes:           pathTypes,
 		origins:             analysis.byID,
 		used:                used,
 		bound:               map[string][]binding{},
@@ -420,16 +463,21 @@ func mergeGuards(ps ...piece) []guard {
 	return out
 }
 
-// liftProp adapts a fragment for a position that requires a Prop. Bool
-// fragments are left as-is (Lean coerces Bool to Prop), except literal
-// true/false which read better as True/False. Terms pass through untouched:
-// if the CEL was ill-typed, the Lean compiler reports it downstream.
+// liftProp adapts a fragment for a position that requires a Prop. Lean's
+// implicit coercion suffices for most Bools. Render literals as True/False
+// and make the coercion explicit inside dependent guards.
 func (t *translator) liftProp(p piece) piece {
 	if p.kind == kBool && p.boolLit != nil {
 		if *p.boolLit {
 			return atom("True", kProp)
 		}
 		return atom("False", kProp)
+	}
+	// A dependent lookup must yield the same Prop in a structure field,
+	// a subtype and its decision procedure. With an implicit coercion Lean
+	// can instead infer a Bool-valued if and coerce the entire conditional.
+	if p.kind == kBool && len(p.guards) > 0 && p.guards[len(p.guards)-1].dependent {
+		p.text, p.prec = p.at(precCmp+1)+" = true", precCmp
 	}
 	p.kind = kProp
 	return p
@@ -693,21 +741,29 @@ func (t *translator) originType(o valueType) valueType {
 }
 
 func (typ valueType) fieldGetter(receiver, name string, deeper bool) string {
-	// grpc-lean's partial getters and Inhabited defaults are opaque to
-	// the kernel. The generated structure's field defaults are transparent.
+	if typ.view != nil {
+		return typ.view.value(receiver, name)
+	}
+	// Without a descriptor view, use the structure defaults. The protobuf
+	// generator supplies a view above to override opaque enum defaults.
 	if typ.scalar == PathMessageField {
-		return "(" + receiver + "." + leanIdent(name) + ".getD {})"
+		return "(" + receiver + "." + ProtoFieldIdent(name) + ".getD {})"
 	}
 	if (deeper && typ.key == nil) || typ.isMessage() {
-		name += "D"
+		return receiver + "." + leanIdent(protoFieldName(name)+"D")
 	}
-	return receiver + "." + leanIdent(name)
+	return receiver + "." + ProtoFieldIdent(name)
 }
 
 // guardedIndex renders indexing with CEL's error semantics: the element via
 // `getElem?`/`Option.get` under a pending isSome guard, so an out-of-range
 // index or missing key falsifies the enclosing guarded proposition.
 func (t *translator) guardedIndex(recv, idx piece, direct bool) piece {
+	if recv.key != nil && recv.key.dom != nil && idx.dom != nil && idx.dom.float {
+		opt := "(Cel.lookupDouble" + recv.key.dom.lean + "? " + recv.at(precApp+1) + " " + idx.at(precApp+1) + ")"
+		p := t.requireSome(opt, mergeGuards(recv, idx), recv.indexed().elem != nil || recv.prec < precApp)
+		return t.element(p, recv.indexed(), direct)
+	}
 	// Change signedness only inside the successful conversion branch. The
 	// narrower protobuf lookup then independently checks its storage width.
 	key := idx
@@ -721,6 +777,11 @@ func (t *translator) guardedIndex(recv, idx piece, direct bool) piece {
 		key.text, key.prec = conversion+" "+idx.at(precApp+1), precApp
 	}
 	optText := "(" + recv.at(precApp+1) + "[" + key.text + "]?)"
+	// Only a known sequence needs conversion to a Nat position. An indexed
+	// path alone could name a map value, so preserve its key for GetElem?.
+	if family := numericFamily(idx); recv.isSequence() && (family == "UInt64" || family == "Float") {
+		optText = "(Cel.Numeric.lookup? " + recv.at(precApp+1) + " " + t.exactNumeric(idx, family) + ")"
+	}
 	if recv.key != nil && (recv.key.dom == domI32 || recv.key.dom == domU32) {
 		optText = "(Cel.lookup" + recv.key.dom.lean + "? " + recv.at(precApp+1) + " " + key.at(precApp+1) + ")"
 	}
@@ -1285,14 +1346,21 @@ func (t *translator) negate(arg ast.Expr) (piece, error) {
 
 // dyn changes CEL type checking, never the value or its nullability.
 func unwrapDyn(e ast.Expr) ast.Expr {
+	inner, _ := unwrapDynDepth(e)
+	return inner
+}
+
+func unwrapDynDepth(e ast.Expr) (ast.Expr, int) {
+	depth := 0
 	for e.Kind() == ast.CallKind {
 		c := e.AsCall()
 		if c.FunctionName() != "dyn" || c.IsMemberFunction() || len(c.Args()) != 1 {
 			break
 		}
 		e = c.Args()[0]
+		depth++
 	}
-	return e
+	return e, depth
 }
 
 func isNull(e ast.Expr) bool {
@@ -1421,6 +1489,16 @@ func (t *translator) equality(fn string, args []ast.Expr) (piece, error) {
 		return out, nil
 	}
 	l, r = t.unifyWidth(l, r)
+	// CEL compares temporal values by their nanoseconds. Protobuf unknown
+	// fields are not part of the instant or duration being compared.
+	if l.scalar == PathTimestamp || r.scalar == PathTimestamp || l.scalar == PathDuration || r.scalar == PathDuration {
+		symbol := "=="
+		if fn == operators.NotEquals {
+			symbol = "!="
+		}
+		return piece{text: l.at(precCmp+1) + " " + symbol + " " + r.at(precCmp+1),
+			prec: precCmp, kind: kBool, guards: mergeGuards(l, r)}, nil
+	}
 	// Propositional equality is reflexive, whereas IEEE equality rejects NaN.
 	// Descriptor-known floats and floating literals select IEEE comparison.
 	if (l.dom != nil && l.dom.float) || (r.dom != nil && r.dom.float) ||
@@ -1464,13 +1542,13 @@ func (t *translator) index(args []ast.Expr) (piece, error) {
 		// Numeric map keys are evaluated at CEL width. guardedIndex checks
 		// representability before a lookup in a narrower protobuf map.
 		idx = t.numericValue(idx)
-		if key := recv.key.dom; key != nil && idx.dom != nil && idx.dom.float {
-			return piece{}, fmt.Errorf("map key type %s does not match %s", idx.dom.lean, key.lean)
-		}
 	} else if !direct || idx.num == nil || idx.num.kind != constInt || idx.num.i < 0 {
-		// A nonnegative literal position can stay a Nat. Computed positions
-		// use the runtime's signed, negative-checking Int64 index.
+		// A nonnegative literal position can stay a Nat. Preserve the original
+		// type for a computed position so lookup can check losslessness.
 		idx = t.numericValue(idx)
+		if recv.isSequence() && numericFamily(idx) == "" && idx.resolved() {
+			return piece{}, fmt.Errorf("list index must be numeric, got %s", idx.carrier())
+		}
 	}
 	return t.guardedIndex(recv, idx, direct), nil
 }

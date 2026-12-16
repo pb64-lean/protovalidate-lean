@@ -22,16 +22,28 @@ type valueType struct {
 	paths     []string
 	direct    bool // only an unmodified path permits a static PathFields override
 
-	dom     *numDom
-	scalar  PathAttr // known non-numeric scalar
-	message string   // full protobuf type name, if known
-	enum    bool
-	list    bool // a Lean List before normalization to Array
-	open    bool // only the absent key or element of an empty literal
+	view     *FieldView // storage of this field on its parent message
+	dom      *numDom
+	scalar   PathAttr // known non-numeric scalar
+	message  string   // full protobuf type name, if known
+	enum     bool
+	sequence PathAttr // PathArray or PathList. Sparse paths can supply elem alone.
+	open     bool     // only the absent key or element of an empty literal
 }
 
-func arrayOf(elem valueType) valueType    { return valueType{elem: &elem} }
+func arrayOf(elem valueType) valueType    { return valueType{sequence: PathArray, elem: &elem} }
 func mapOf(key, elem valueType) valueType { return valueType{key: &key, elem: &elem} }
+
+func (v valueType) isSequence() bool {
+	return v.key == nil && v.sequence != 0
+}
+
+func (p piece) asArray() piece {
+	if p.sequence == PathList {
+		p.text, p.prec, p.sequence = p.at(precApp+1)+".toArray", precAtom, PathArray
+	}
+	return p
+}
 
 func (v valueType) isMessage() bool {
 	return v.scalar == PathMessage || v.scalar == PathMessageField ||
@@ -89,8 +101,8 @@ func mergeTypes(a, b valueType) valueType {
 	out := valueType{
 		key: merge(a.key, b.key), elem: merge(a.elem, b.elem),
 		dom: cmp.Or(a.dom, b.dom), scalar: cmp.Or(a.scalar, b.scalar),
-		message: cmp.Or(a.message, b.message),
-		enum:    a.enum || b.enum, list: a.list || b.list,
+		message: cmp.Or(a.message, b.message), view: cmp.Or(a.view, b.view),
+		enum: a.enum || b.enum, sequence: cmp.Or(a.sequence, b.sequence),
 		open:  a.open && b.open,
 		paths: slices.Clone(a.paths),
 	}
@@ -199,7 +211,7 @@ func descriptorTypes(attrs map[string]PathAttr, messages map[string]string, sele
 		case PathBool, PathString, PathBytes, PathOption, PathDuration, PathTimestamp:
 			v.scalar = attr
 		case PathList, PathArray:
-			v.list = attr == PathList
+			v.sequence = attr
 			if v.elem == nil {
 				v.elem = &valueType{}
 			}
@@ -403,9 +415,7 @@ func (t *translator) project(p piece, other valueType) piece {
 		}
 		return p
 	}
-	if p.list {
-		p.text, p.prec, p.list = p.at(precApp+1)+".toArray", precAtom, false
-	}
+	p = p.asArray()
 	binder := "v"
 	if p.key != nil {
 		binder = "_ v"

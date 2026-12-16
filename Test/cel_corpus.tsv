@@ -177,11 +177,15 @@ dom_enum_arith	CelTest.Tier	dom=enum	this + 1 == 2
 
 # -- regex differential battery -----------------------------------------------
 # Every literal pattern is gated by the Go port of the Lean engine's grammar and
-# then re-checked in Lean: `#guard Cel.Regex.accepts` (acceptance) plus probe
+# then re-checked in Lean: `Cel.Regex.accepts` (acceptance) plus probe
 # strings walked out of the pattern and labelled by Go's RE2 engine, which the
 # Lean engine must reproduce exactly at elaboration time.
 regex_uuid	String	-	this.matches('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 regex_alternation	String	-	this.matches('^(cat|dog)$')
+regex_anchor_alternation	String	-	this.matches('^(foo|)(^bar|baz)$')
+regex_literal_count	String	-	this.matches('^(cat|x{02}|dog)$')
+regex_malformed_counts	String	-	this.matches('^(x{00}|x{01,}|x{1,02}|x{1,z}|x{2)$')
+regex_optional_nested	String	-	this.matches('^a(x|y(m|n|o)?|z){2}$')
 regex_perl_classes	String	-	this.matches('^\\d+\\s\\w+$')
 regex_bounded_reps	String	-	this.matches('^a{2,3}b+c?$')
 regex_escaped_punct	String	-	this.matches('^\\.\\$\\(x\\)$')

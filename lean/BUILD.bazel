@@ -22,7 +22,10 @@ lean_library(
     name = "protovalidate_schema_float_zero_laws",
     srcs = ["Protovalidate/Schema/FloatZeroLaws.lean"],
     strip_module_prefix = "lean",
-    deps = [":protovalidate_schema_floating_laws"],
+    deps = [
+        ":protovalidate_schema_floating_laws",
+        ":protovalidate_source_float_model",
+    ],
 )
 
 lean_assurance_test(
@@ -215,7 +218,7 @@ lean_assurance_test(
         "Protovalidate.Schema.double_finite": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float), (Protovalidate.Schema.Primitives.ofCel native).doubleFinite value.toBits = (!value.isNaN && !value.isInf)",
         "Protovalidate.Schema.double_preserves": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native], Protovalidate.Schema.NumericOrder.Preserves (Protovalidate.Schema.Primitives.ofCel native).doubleOrder Protovalidate.Schema.NumericOrder.float Float.ofBits",
         "Protovalidate.Schema.NumericRules.double_accepts": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (rules : Protovalidate.Schema.NumericRules UInt64) (bits : UInt64), (rules.map Float.ofBits).Accepts Protovalidate.Schema.NumericOrder.float (Float.ofBits bits) ↔ rules.Accepts (Protovalidate.Schema.Primitives.ofCel native).doubleOrder bits",
-        "Protovalidate.Schema.float_bits": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (bits : UInt64), (Float.ofBits bits).toBits = bits",
+        "Protovalidate.Schema.float_bits": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (bits : UInt64), (Float.ofBits bits).toBits = Cel.Source.canonicalDouble bits",
     },
     principal_theorems = [
         "Protovalidate.Schema.double_equal",
@@ -263,6 +266,10 @@ lean_assurance_test(
     policy_mode = "exact",
     principal_theorem_types = {
         "Cel.Source.Compiler.numeric_equal": "∀ {α β : Type} [Cel.Source.Reflect α] [Cel.Source.Reflect β] [Cel.Source.Compiler.NumericView α] [Cel.Source.Compiler.NumericView β] (native : Cel.Source.Primitives.Native) (a : α) (b : β), Cel.Source.Primitives.apply native .equal [Cel.Source.reflect a, Cel.Source.reflect b] = .ok (Cel.Source.reflect (Cel.Numeric.equal (Cel.Source.Compiler.NumericView.value a) (Cel.Source.Compiler.NumericView.value b)))",
+        "Cel.Source.Compiler.floating_nonvacuous": "∃ native : Cel.Source.Primitives.Native, Cel.Source.Compiler.Floating native ∧ Cel.Source.Compiler.FloatingClassification ∧ Cel.Source.Compiler.FloatingParsing native ∧ Cel.Source.Compiler.FloatingText native",
+        "Cel.Source.Compiler.floating_contracts": "∀ base : Cel.Source.Primitives.Native, Cel.Source.Compiler.Floating (Cel.Source.Compiler.leanIEEE base) ∧ Cel.Source.Compiler.FloatingClassification ∧ Cel.Source.Compiler.FloatingParsing (Cel.Source.Compiler.leanIEEE base) ∧ Cel.Source.Compiler.FloatingText (Cel.Source.Compiler.leanIEEE base)",
+        "Cel.Source.Binary64.float_bits": "∀ b : UInt64, (Float.ofBits b).toBits = Cel.Source.canonicalDouble b",
+        "Cel.Source.Binary64.neg": "∀ x : Float, Cel.Source.negateDouble x.toBits = (-x).toBits",
         "Cel.Source.Compiler.float_isNan": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float), Cel.Source.Primitives.apply native .isNan [Cel.Source.reflect value] = .ok (Cel.Source.reflect value.isNaN)",
         "Cel.Source.Compiler.float_isInf": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float), Cel.Source.Primitives.apply native .isInf [Cel.Source.reflect value] = .ok (Cel.Source.reflect value.isInf)",
         "Cel.Source.Compiler.float_isInfSign": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingClassification] (value : Float) (sign : Int64), Cel.Source.Primitives.apply native .isInfSign [Cel.Source.reflect value, Cel.Source.reflect sign] = .ok (Cel.Source.reflect (value.isInfSign sign.toInt))",
@@ -285,9 +292,16 @@ lean_assurance_test(
         "Cel.Source.Compiler.signed_toDouble": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : Int64), Cel.Source.Primitives.apply native .toDouble [Cel.Source.reflect value] = .ok (Cel.Source.reflect (Cel.toDouble value))",
         "Cel.Source.Compiler.unsigned_toDouble": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] (value : UInt64), Cel.Source.Primitives.apply native .toDouble [Cel.Source.reflect value] = .ok (Cel.Source.reflect (Cel.toDouble value))",
         "Cel.Source.Compiler.float_toString": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.FloatingText native] (value : Float), Cel.Source.Primitives.apply native .toString [Cel.Source.reflect value] = .ok (Cel.Source.reflect (Cel.toString value))",
+        "Cel.Source.Compiler.string_toDouble_represents": "∀ (native : Cel.Source.Primitives.Native) [Cel.Source.Compiler.Floating native] [Cel.Source.Compiler.FloatingParsing native] (text : String), Cel.Source.RepresentsValue (if Cel.toDoubleOk text then some (Cel.toDouble text) else none) (Cel.Source.Primitives.apply native .toDouble [Cel.Source.reflect text])",
+        "Cel.Source.Compiler.dynamic_lookup": "∀ {α : Type _} [Cel.Source.Reflect α] (values : List α) (position : Cel.Numeric.Value), Cel.Source.RepresentsValue (Cel.Numeric.lookup? values position) (Cel.Source.toExcept (Cel.Numeric.lookup? (values.map Cel.Source.reflect) position) .missingValue)",
+        "Cel.Source.Compiler.dynamic_array_lookup": "∀ {α : Type _} (values : Array α) (position : Cel.Numeric.Value), Cel.Numeric.lookup? values position = Cel.Numeric.lookup? values.toList position",
     },
     principal_theorems = [
         "Cel.Source.Compiler.numeric_equal",
+        "Cel.Source.Compiler.floating_nonvacuous",
+        "Cel.Source.Compiler.floating_contracts",
+        "Cel.Source.Binary64.float_bits",
+        "Cel.Source.Binary64.neg",
         "Cel.Source.Compiler.float_isNan",
         "Cel.Source.Compiler.float_isInf",
         "Cel.Source.Compiler.float_isInfSign",
@@ -310,12 +324,15 @@ lean_assurance_test(
         "Cel.Source.Compiler.signed_toDouble",
         "Cel.Source.Compiler.unsigned_toDouble",
         "Cel.Source.Compiler.float_toString",
+        "Cel.Source.Compiler.string_toDouble_represents",
+        "Cel.Source.Compiler.dynamic_lookup",
+        "Cel.Source.Compiler.dynamic_array_lookup",
     ],
     unaudited_module_prefixes = [
         "Binary",
         "Protobuf",
     ],
-    deps = [":protovalidate_source_compiler_numeric"],
+    deps = [":protovalidate_source_float_witness"],
 )
 
 lean_library(
@@ -323,6 +340,33 @@ lean_library(
     srcs = ["Protovalidate/Cel/SourceCompilerLaws.lean"],
     strip_module_prefix = "lean",
     deps = [":protovalidate_source_primitive_laws"],
+)
+
+lean_library(
+    name = "protovalidate_source_float_model",
+    srcs = ["Protovalidate/Cel/SourceFloatModel.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_cel",
+        ":protovalidate_source_primitives",
+    ],
+)
+
+lean_library(
+    name = "protovalidate_source_float_conversions",
+    srcs = ["Protovalidate/Cel/SourceFloatConversions.lean"],
+    strip_module_prefix = "lean",
+    deps = [":protovalidate_source_float_model"],
+)
+
+lean_library(
+    name = "protovalidate_source_float_witness",
+    srcs = ["Protovalidate/Cel/SourceFloatWitness.lean"],
+    strip_module_prefix = "lean",
+    deps = [
+        ":protovalidate_source_compiler_numeric",
+        ":protovalidate_source_float_conversions",
+    ],
 )
 
 lean_library(
@@ -844,6 +888,7 @@ lean_library(
         "Protovalidate/Cel.lean",
         "Protovalidate/Cel/Decimal.lean",
         "Protovalidate/Cel/Format.lean",
+        "Protovalidate/Cel/ParseDouble.lean",
         "Protovalidate/Cel/Regex.lean",
         "Protovalidate/Cel/Time.lean",
         "Protovalidate/Cel/Unique.lean",

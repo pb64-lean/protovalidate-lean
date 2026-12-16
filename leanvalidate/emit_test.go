@@ -53,3 +53,51 @@ func TestRuleChainCap(t *testing.T) {
 		}
 	}
 }
+
+func TestLeanSyntax(t *testing.T) {
+	taken := map[string]bool{"validate_1": true}
+	for id, want := range map[string]string{"if": "«if»", "validate": "«validate_2»", "mk": "«mk_1»", "schemaValue": "«rule_schemaValue»"} {
+		if got := messageRuleName(id, 0, taken); got != want {
+			t.Errorf("messageRuleName(%q) = %q, want %q", id, got, want)
+		}
+	}
+	for _, input := range []string{"/-", "-/", "/-/", "-/-", "a\n/-\rb-/"} {
+		got := docText(input)
+		if strings.Contains(got, "/-") || strings.Contains(got, "-/") || strings.ContainsAny(got, "\r\n") {
+			t.Errorf("unsafe comment text %q", got)
+		}
+	}
+	if got := schemaString("\b\f\x1f\x7f\nλ\"\\"); got != `"\u0008\u000c\u001f\u007f\nλ\"\\"` {
+		t.Errorf("invalid Lean literal: %s", got)
+	}
+}
+
+func TestValidatedNames(t *testing.T) {
+	taken := map[string]bool{"validate": true, "field_validate": true}
+	for name, want := range map[string]string{
+		"validate": "field_validate_1", "field_validate": "field_validate",
+		"toBase": "field_toBase", "schemaValue": "field_schemaValue",
+		"checkPred": "field_checkPred", "forall": "«forall»",
+	} {
+		if got := validatedMember(name, taken); got != want {
+			t.Errorf("validatedMember(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestBaseFieldNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"toMessage": "toMessage_", "fromMessage": "fromMessage_", "fromMessage?": "«fromMessage?_»",
+		"builder": "builder_", "merge": "merge_", "decoder?": "«decoder?_»",
+		"decoder_rep": "decoder_rep_", "decoder_rep_packed": "decoder_rep_packed_",
+		"Default.Value": "«Default.Value_»", "Unknown.Fields": "«Unknown.Fields_»",
+		"encode": "encode_", "decode": "decode_",
+		"Encode": "Encode", "encode_": "encode_", "decoder": "decoder",
+		"validate": "validate", "forall": "«forall»",
+	} {
+		field := fieldPlan{protoName: name}
+		if got := field.baseName(); got != want {
+			t.Errorf("base field %q rendered as %q, want %q", name, got, want)
+		}
+	}
+}

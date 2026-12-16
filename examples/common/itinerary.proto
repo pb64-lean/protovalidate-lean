@@ -1,0 +1,31 @@
+syntax = "proto3";
+package common.v1;
+
+import "buf/validate/validate.proto";
+import "examples/common/waypoint.proto";
+
+// Indexed elements use this module's local Reflect instance for Location.
+// A direct read through Address follows WaypointValid's own observation.
+message Itinerary {
+  option (buf.validate.message).cel_expression = "this.stops.items[0].city != ''";
+  option (buf.validate.message).cel_expression = "this.stops.by_name['home'].city != ''";
+
+  Stops stops = 1 [
+    (buf.validate.field).cel_expression = "this.items.size() > 0",
+    (buf.validate.field).cel_expression = "this.items[0].city != ''",
+    (buf.validate.field).cel_expression = "this.by_name['home'].city != ''",
+    (buf.validate.field).cel_expression = "this.kinds.size() > 0"
+  ];
+  Address destination = 2 [(buf.validate.field).cel_expression = "this.location.city != ''"];
+}
+
+// Both indexed collections must also reduce when either parent is absent.
+message Journey {
+  option (buf.validate.message).cel_expression = "this.itinerary.stops.items[0].city != ''";
+  option (buf.validate.message).cel_expression = "this.itinerary.stops.by_name['home'].city != ''";
+
+  Itinerary itinerary = 1 [
+    (buf.validate.field).cel_expression = "this.stops.items[0].city != ''",
+    (buf.validate.field).cel_expression = "this.stops.by_name['home'].city != ''"
+  ];
+}

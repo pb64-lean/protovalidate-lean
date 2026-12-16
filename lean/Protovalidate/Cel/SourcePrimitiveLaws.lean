@@ -706,7 +706,7 @@ structure IEEE (native : Native) : Prop where
   sub : ∀ a b : Float, native.doubleSub a.toBits b.toBits = (a - b).toBits
   mul : ∀ a b : Float, native.doubleMul a.toBits b.toBits = (a * b).toBits
   div : ∀ a b : Float, native.doubleDiv a.toBits b.toBits = (a / b).toBits
-  neg : ∀ a : Float, (a.toBits ^^^ 9223372036854775808) = (-a).toBits
+  neg : ∀ a : Float, negateDouble a.toBits = (-a).toBits
   equal : ∀ a b : Float, (doubleNumber a.toBits).equal (doubleNumber b.toBits) = Cel.floatEq a b
   order : ∀ a b : Float,
     (doubleNumber a.toBits).compare (doubleNumber b.toBits) =

@@ -51,8 +51,8 @@ def Field.Accepts (field : Field) (present : Bool) (body : Prop) : Prop :=
   else (field.required = true → field.oneof = none → present = true) ∧
     (if field.hasPresence || field.ignore == .ifZeroValue then present = true → body else body)
 
-/-- Protobuf zero values for item-level ignore. Both IEEE signed zeros are
-zero; a present message field is never skipped by this item-specific test. -/
+/-- Zero for validation of implicit fields and collection items. Both IEEE
+signed zeros are zero. A present message is never skipped by this test. -/
 def IsZero : Value → Prop
   | .boolean value => value = false
   | .signed value => value = 0
@@ -66,6 +66,13 @@ def IsZero : Value → Prop
   | .defaultObject _ => True
   | .timestamp _ | .duration _ => False
   | .null => True
+
+instance (value : Value) : Decidable (IsZero value) := by
+  cases value <;> simp only [IsZero] <;> infer_instance
+
+/-- The numeric zero test used by required and ignore-zero can differ from
+the presence bit observed by CEL. In particular, protobuf has(-0.0) is true. -/
+def nonzero (value : Value) : Bool := !decide (IsZero value)
 
 theorem IsZero.message_false (name : String) (fields : List (String × Bool × Value)) :
     ¬IsZero (.object name fields) := not_false
@@ -82,6 +89,7 @@ inductive Rules (Atom : Type) where
   | atom (annotation : Atom)
   | and (left right : Rules Atom)
   | field (descriptor : Field) (body : Rules Atom)
+  | implicitField (descriptor : Field) (body : Rules Atom)
   | each (body : Rules Atom)
   | keys (body : Rules Atom)
   | values (body : Rules Atom)
@@ -97,6 +105,10 @@ def Rules.Accepts (meaning : Atom → Value → Prop) : Rules Atom → Value →
       match value.field? descriptor.name with
       | none => False
       | some (present, contents) => descriptor.Accepts present (body.Accepts meaning contents)
+  | .implicitField descriptor body, value =>
+      match value.field? descriptor.name with
+      | none => False
+      | some (_, contents) => descriptor.Accepts (nonzero contents) (body.Accepts meaning contents)
   | .each body, .list observed => ∀ value ∈ observed, body.Accepts meaning value
   | .keys body, .map entries => ∀ entry ∈ entries, body.Accepts meaning entry.1
   | .values body, .map entries => ∀ entry ∈ entries, body.Accepts meaning entry.2
@@ -151,6 +163,11 @@ theorem Rules.accepts_congr (left right : Atom → Value → Prop)
       cases value.field? descriptor.name with
       | none => rfl
       | some slot => exact Field.accepts_congr descriptor slot.1 (ih slot.2)
+  | implicitField descriptor body ih =>
+      simp only [Accepts]
+      cases value.field? descriptor.name with
+      | none => rfl
+      | some slot => exact Field.accepts_congr descriptor (nonzero slot.2) (ih slot.2)
   | each body ih => cases value <;> simp only [Accepts, ih]
   | keys body ih => cases value <;> simp only [Accepts, ih]
   | values body ih => cases value <;> simp only [Accepts, ih]

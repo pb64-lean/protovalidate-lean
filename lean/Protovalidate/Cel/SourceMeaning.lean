@@ -45,12 +45,27 @@ def mapInsert (native : Primitives.Native) (key value : Value)
   let rest ← entries.filterM fun entry => return !(← keyEqual native key entry.1)
   pure ((key, value) :: rest)
 
+/-- Map lookup converts dynamic doubles before comparing keys. Using
+mixed numeric equality here could round an integer key above 2^53. -/
+def mapIndex (native : Primitives.Native) (key : Value) (entries : List (Value × Value)) : Result :=
+  match key with
+  | .double bits =>
+    match Cel.Numeric.doubleKey? bits with
+    | some (.inl i) => mapLookup native (.signed i.toInt) entries
+    | some (.inr u) => mapLookup native (.unsigned u.toNat) entries
+    | none => .error .missingValue
+  | _ => mapLookup native key entries
+
 def index (native : Primitives.Native) (receiver position : Value) : Result :=
   match receiver, position with
   | .list values, .signed position =>
       if position < 0 then .error .missingValue
       else toExcept (values[position.toNat]?) .missingValue
-  | .map entries, key => mapLookup native key entries
+  | .list values, .unsigned position =>
+      toExcept (Cel.Numeric.lookup? values (.unsigned position)) .missingValue
+  | .list values, .double bits =>
+      toExcept (Cel.Numeric.lookup? values (.double bits)) .missingValue
+  | .map entries, key => mapIndex native key entries
   | _, _ => .error .typeMismatch
 
 def select (native : Primitives.Native) (receiver : Value) (name : String)

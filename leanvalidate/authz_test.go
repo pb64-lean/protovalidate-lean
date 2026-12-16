@@ -270,15 +270,22 @@ func TestAuthenticationOnlyMethodGeneration(t *testing.T) {
 	}
 }
 
-func TestContainerPresenceOnlyAuthorizationIsSupported(t *testing.T) {
-	_, err := generatedAuthzService(t, &authzpb.MethodAuthorization{
+func TestContainerAuthorizationProjections(t *testing.T) {
+	got, err := generatedAuthzService(t, &authzpb.MethodAuthorization{
 		RequireAuthenticated: true,
-		Cel: []*authzpb.CelConstraint{{
-			Id: "presence", Expression: "this.request.items.all(i, has(i.optional_a))",
-		}},
+		Cel: []*authzpb.CelConstraint{
+			{Id: "presence", Expression: "this.request.items.all(i, has(i.optional_a))"},
+			{Id: "optional", Expression: "this.request.items.all(i, i.optional_a == i.optional_b)"},
+			{Id: "lookup", Expression: "this.request.by_name.primary.optional_a == this.request.by_name.primary.optional_b"},
+		},
 	}, false, false)
 	if err != nil {
-		t.Fatalf("presence-only access below repeated container rejected: %v", err)
+		t.Fatal(err)
+	}
+	for _, want := range []string{"i.optional_a.isSome", "(i.optional_a.getD 0) = (i.optional_b.getD 0)", ").optional_a.getD 0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing protobuf projection %q", want)
+		}
 	}
 }
 
@@ -388,8 +395,6 @@ func TestInvalidMethodAuthorizationRejected(t *testing.T) {
 		{"now", &authzpb.MethodAuthorization{RequireAuthenticated: true, Cel: []*authzpb.CelConstraint{{Id: "time", Expression: "now == now"}}}, "`now` is not permitted"},
 		{"non-boolean", &authzpb.MethodAuthorization{RequireAuthenticated: true, Cel: []*authzpb.CelConstraint{{Id: "term", Expression: "this.request.user_id"}}}, "not boolean-valued"},
 		{"unknown-path", &authzpb.MethodAuthorization{RequireAuthenticated: true, Cel: []*authzpb.CelConstraint{{Id: "path", Expression: "this.request.missing == 1u"}}}, "component \"missing\" does not exist"},
-		{"container-optional-value", &authzpb.MethodAuthorization{RequireAuthenticated: true, Cel: []*authzpb.CelConstraint{{Id: "presence", Expression: "this.request.items.all(i, i.optional_a != i.optional_b)"}}}, "value-or-default view is not yet supported soundly"},
-		{"map-value-optional-value", &authzpb.MethodAuthorization{RequireAuthenticated: true, Cel: []*authzpb.CelConstraint{{Id: "presence", Expression: "this.request.by_name.primary.optional_a != this.request.by_name.primary.optional_b"}}}, "value-or-default view is not yet supported soundly"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

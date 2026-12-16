@@ -59,6 +59,14 @@ private theorem duration_checked (n : Int) :
       simpa only [google.protobuf.Duration.inRange, Bool.and_eq_true, decide_eq_true_eq] using h
     simp [durationChecked, h, bounds]
 
+private theorem duration_bind (n : Int) (k : Int → Option Int) :
+    (durationChecked n).bind k = if google.protobuf.Duration.inRange n then k n else none := by
+  simp [durationChecked, google.protobuf.Duration.inRange, apply_ite (Option.bind · k)]
+
+private theorem checked_and (p q : Bool) (value : Option Int) :
+    (if p && q then value else none) = (if p then if q then value else none else none) := by
+  cases p <;> simp
+
 theorem timestamp_add_preserves (a : Cel.Timestamp) (b : Cel.Duration)
     (ha : a.valid = true) (hb : b.valid = true) :
     (if Cel.addOk a b then some (a + b).toTotalNanos else none) =
@@ -71,9 +79,12 @@ theorem timestamp_sub_preserves (a : Cel.Timestamp) (b : Cel.Duration)
     (ha : a.valid = true) (hb : b.valid = true) :
     (if Cel.subOk a b then some (a - b).toTotalNanos else none) =
       timestampSubDuration a.toTotalNanos b.toTotalNanos := by
-  change (if a.valid && b.valid && google.protobuf.Timestamp.inRange _ then _ else _) = _
-  simp only [ha, hb, Bool.true_and]
-  exact timestamp_checked _
+  change (if a.valid && b.valid && google.protobuf.Duration.inRange _ &&
+    google.protobuf.Timestamp.inRange _ then _ else _) = _
+  simp only [timestampSubDuration, Option.bind_eq_bind, duration_bind, timestampAddDuration,
+    ← Int.sub_eq_add_neg, ha, hb, Bool.true_and, checked_and]
+  rw [← timestamp_checked]
+  rfl
 
 theorem duration_add_timestamp_preserves (a : Cel.Duration) (b : Cel.Timestamp)
     (ha : a.valid = true) (hb : b.valid = true) :
@@ -87,9 +98,23 @@ theorem timestamp_difference_preserves (a b : Cel.Timestamp)
     (ha : a.valid = true) (hb : b.valid = true) :
     (if Cel.subOk a b then some (a - b).toTotalNanos else none) =
       timestampDifference a.toTotalNanos b.toTotalNanos := by
-  change (if a.valid && b.valid && google.protobuf.Duration.inRange _ then _ else _) = _
-  simp only [ha, hb, Bool.true_and]
-  exact duration_checked _
+  have seconds (t : Cel.Timestamp) (ht : t.valid = true) :
+      t.toTotalNanos / 1000000000 = t.seconds.toInt := by
+    simp only [google.protobuf.Timestamp.valid, Bool.and_eq_true, decide_eq_true_eq] at ht
+    unfold google.protobuf.Timestamp.toTotalNanos
+    omega
+  have total : (a.seconds.toInt - b.seconds.toInt) * 1000000000 +
+      (a.toTotalNanos % 1000000000 - b.toTotalNanos % 1000000000) =
+      a.toTotalNanos - b.toTotalNanos := by
+    have := seconds a ha
+    have := seconds b hb
+    omega
+  change (if a.valid && b.valid && google.protobuf.Duration.inRange _ &&
+    google.protobuf.Duration.inRange _ then _ else _) = _
+  simp only [timestampDifference, seconds a ha, seconds b hb, Option.bind_eq_bind, duration_bind,
+    total, ha, hb, Bool.true_and, checked_and]
+  rw [← duration_checked]
+  rfl
 
 theorem duration_add_preserves (a b : Cel.Duration)
     (ha : a.valid = true) (hb : b.valid = true) :

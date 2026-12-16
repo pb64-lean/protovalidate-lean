@@ -42,6 +42,22 @@ def main : IO Unit := do
   let bad ← IO.mkRef ([] : List String)
   let ck := failures bad
 
+  let unknown := Std.HashMap.ofList [(9, #[Protobuf.Encoding.ProtoVal.VARINT 42])]
+  let d : Cel.Duration := { seconds := 1, «Unknown.Fields» := unknown }
+  let t : Cel.Timestamp := { seconds := 1, «Unknown.Fields» := unknown }
+  ck "duration equality ignores unknown fields" (d == Cel.Duration.mk 1 0) true
+  ck "duration inequality observes nanos" (d != Cel.Duration.mk 1 1) true
+  ck "timestamp equality ignores unknown fields" (t == Cel.Timestamp.mk 1 0) true
+  ck "timestamp inequality observes nanos" (t != Cel.Timestamp.mk 1 1) true
+
+  let xs := #["a", "b"]
+  ck "dynamic double position" (Cel.Numeric.lookup? xs (Cel.Numeric.ofFloat 0.0) == some "a") true
+  ck "dynamic unsigned position" (Cel.Numeric.lookup? xs (.unsigned 1) == some "b") true
+  for idx in [0.5, -1.0, Float.ofBits 0x7ff0000000000000, Float.ofBits 0x7ff8000000000001] do
+    ck "invalid dynamic double position" (Cel.Numeric.lookup? xs (Cel.Numeric.ofFloat idx)).isNone true
+  ck "unsigned position overflows int64" (Cel.Numeric.listIndex? (.unsigned (2^63))).isNone true
+  ck "double position overflows int64" (Cel.Numeric.listIndex? (.double 0x43e0000000000000)).isNone true
+
   -- regex (Cel.regexMatch = RE2 PartialMatch semantics)
   ck "re: search" (regexMatch "hello world" "world") true
   ck "re: anchored" (regexMatch "say hello" "^hello") false
@@ -49,12 +65,26 @@ def main : IO Unit := do
   ck "re: class neg" (regexMatch "User_42" "^[a-z0-9_]+$") false
   ck "re: perl" (regexMatch "a1 b2" "\\w\\d\\s\\w\\d") true
   ck "re: alt" (regexMatch "dog" "^(cat|dog)$") true
+  ck "re: leading zero literal" (regexMatch "x{02}" "^(cat|x{02}|dog)$") true
+  ck "re: leading zero no repeat" (regexMatch "xx" "^(cat|x{02}|dog)$") false
+  ck "re: leading zero open" (regexMatch "a{02,}" "^a{02,}$") true
+  ck "re: leading zero high" (regexMatch "a{1,02}" "^a{1,02}$") true
+  ck "re: malformed counts" (regexMatch "a{2b{,3}c{1,x}" "^a{2b{,3}c{1,x}$") true
+  ck "re: single zero" (regexMatch "cc" "^a{0}b{0,1}c{0,}$") true
+  ck "re: non-greedy" (regexMatch "abbbb" "^a{1,2}?b{3,}?$") true
   ck "re: bound" (regexMatch "aaa" "^a{2,3}$") true
   ck "re: bound over" (regexMatch "aaaa" "^a{2,3}$") false
   ck "re: dot no nl" (regexMatch "a\n" "^a.$") false
   ck "re: uuid" (regexMatch "550e8400-e29b-41d4-a716-446655440000"
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") true
   ck "re: pathological terminates" (regexMatch "aaaaaaaaaaaaaaaaaaaac" "(a*)*b$") false
+  ck "re: folded literal brace" (regexMatch "a{2" "[Aa]{2") true
+  ck "re: unrelated alternative" (regexMatch "a{2" "B.|[Aa]{2") true
+  ck "re: mixed folding" (regexMatch "a{2" "A.|[Aa]{2") false
+  for pattern in ["A.|[Aa]{2", "[Aa]x|A.", "A.|[aA]x", "A.|(?:A|a)x",
+      "A{2}.|[Aa]{2,2}x", "pA.|p[Aa]x", "Δ.|[δΔ]x", "[A].|[\\x41-\\x41a]x",
+      "A.|[^\\x00-@B-\\x60b-\\x{10ffff}]x"] do
+    ck s!"re acc: mixed folding {pattern}" (Cel.Regex.accepts pattern) false
   ck "re: invalid pattern" (regexMatch "x" "(?i)x") false
 
   -- regex acceptance (mirrors the Go subset check in celtolean/regexcheck.go;
@@ -71,9 +101,34 @@ def main : IO Unit := do
   ck "re acc: flags" (Cel.Regex.accepts "(?i)x") false
   ck "re acc: word boundary" (Cel.Regex.accepts "\\bx") false
   ck "re acc: named group" (Cel.Regex.accepts "(?P<n>x)") false
-  -- The Lean parser reads "[[:alpha:]]" as literal chars; RE2 reads a POSIX
-  -- class. The Go gate rejects POSIX classes so the divergence cannot ship.
-  ck "re acc: posix class parses as chars" (Cel.Regex.accepts "[[:alpha:]]") true
+  ck "re acc: posix class" (Cel.Regex.accepts "[[:alpha:]]") false
+  ck "re acc: mixed posix class" (Cel.Regex.accepts "[^a[:digit:]]") false
+  ck "re acc: octal escape" (Cel.Regex.accepts "\\012") false
+  ck "re acc: empty hex escape" (Cel.Regex.accepts "\\x{}z") false
+  ck "re acc: reversed range" (Cel.Regex.accepts "[z-a]") false
+  ck "re acc: bracket range" (Cel.Regex.accepts "[]-a]") false
+  ck "re acc: missing operand" (Cel.Regex.accepts "{2}") false
+  ck "re acc: stacked" (Cel.Regex.accepts "a{2}{3}") false
+  ck "re acc: nested at limit" (Cel.Regex.accepts "(a{50}){20}") true
+  ck "re acc: nested over limit" (Cel.Regex.accepts "(a{50}){21}") false
+  -- Lean retains branches that Go can merge into a single character.
+  let unmerged := "(?:(?:" ++ String.join (List.replicate 1678 "a|") ++ "a){500}){2}"
+  ck "re acc: unmerged program too large" (Cel.Regex.accepts unmerged) false
+  let nested := fun (n : Nat) (body : String) =>
+    String.ofList (List.replicate n '(') ++ body ++ String.ofList (List.replicate n ')')
+  for body in ["a|b|(?:a|b|zz)", "(?:zz|a|b)|a|b", "[ab]|(?:(?:a|b)|zz)",
+      "a|b|(?:a|b|(?:a|b|zz))"] do
+    ck s!"re acc: merged alternatives {body}" (Cel.Regex.accepts (nested 998 body)) false
+  ck "re acc: merged within limit" (Cel.Regex.accepts (nested 994 "a|b|(?:a|b|zz)")) true
+  ck "re acc: factored within limit" (Cel.Regex.accepts (nested 985 ".....x|.....y")) true
+  ck "re acc: factored dots" (Cel.Regex.accepts (nested 995 ".....x|.....y")) false
+  ck "re acc: longer factored run" (Cel.Regex.accepts (nested 990 "..........x|..........y")) false
+  ck "re acc: nested factored alternatives"
+    (Cel.Regex.accepts (nested 987 "..........x|..........y|.....z|.z|z")) false
+  let fixed := String.join (List.replicate 8 ".{2}")
+  ck "re acc: factored fixed repeats" (Cel.Regex.accepts (nested 991 (fixed ++ "x|" ++ fixed ++ "y"))) false
+  ck "re acc: zero nested inside" (Cel.Regex.accepts "((a{0}){500}){3}") false
+  ck "re acc: zero nested outside" (Cel.Regex.accepts "((a{500}){0}){3}") true
   ck "re acc: big bound" (Cel.Regex.accepts "a{513}") false
   ck "re acc: bad bounds" (Cel.Regex.accepts "a{3,2}") false
   ck "re acc: unterminated class" (Cel.Regex.accepts "[abc") false
@@ -112,6 +167,21 @@ def main : IO Unit := do
   ck "guard: map key missing fails under ne" (guardKeyNe (Std.HashMap.ofList [])) false
   ck "guard: overflow falsifies" (guardAdd 9223372036854775807) false
   ck "guard: in-range arithmetic exact" (guardMul 21) true
+
+  -- Shortest decimal strings around a power of two with asymmetric spacing.
+  ck "decimal: predecessor of 2^89" (Decimal.formatBits 0x457fffffffffffff == "6.189700196426901e+26") true
+  ck "decimal: 2^89" (Decimal.formatBits 0x4580000000000000 == "6.189700196426902e+26") true
+  ck "decimal: successor of 2^89" (Decimal.formatBits 0x4580000000000001 == "6.189700196426903e+26") true
+  ck "decimal: 2^-1074" (Decimal.formatBits 1 == "5e-324") true
+  ck "decimal: 2^-1022" (Decimal.formatBits 0x0010000000000000 == "2.2250738585072014e-308") true
+
+  ck "double: exact midpoint rounds down to even"
+    (Decimal.parseBits? "0x1.00000000000008p0" == some 0x3ff0000000000000) true
+  ck "double: exact midpoint rounds up to even"
+    (Decimal.parseBits? "0x1.00000000000018p0" == some 0x3ff0000000000002) true
+  ck "double: negative underflow" (Decimal.parseBits? "-0x1p-1075" == some 0x8000000000000000) true
+  ck "double: rounded overflow" (Cel.toDoubleOk "0x1.fffffffffffff8p1023") false
+  ck "double: invalid separator" (Cel.toDoubleOk "1._5") false
 
   -- hostnames / emails
   ck "hostname" "example.com".isHostname true
@@ -193,6 +263,11 @@ def main : IO Unit := do
   ck "dur dynamic overflow vs null"
     (decide (if Cel.durationOk "9223372036854775807.99999999999999999ns" then True else False)) false
   ck "ts sub" ((timestamp "2030-01-02T00:00:00Z" - timestamp "2030-01-01T00:00:00Z") == duration "24h") true
+  let epoch := Timestamp.mk 0 0
+  ck "ts sub duration negation overflow" (Cel.subOk epoch (duration "-9223372036854775808ns")) false
+  ck "ts diff whole seconds overflow" (Cel.subOk (Timestamp.mk 9223372037 0) (Timestamp.mk 0 145224193)) false
+  ck "ts diff max" (Cel.subOk (Timestamp.mk 9223372036 854775807) epoch) true
+  ck "ts diff min" (Cel.subOk (Timestamp.mk (-9223372036) 0) (Timestamp.mk 0 854775808)) true
   ck "ts add" ((timestamp "2030-01-01T00:00:00Z" + duration "48h") == timestamp "2030-01-03T00:00:00Z") true
   ck "dur total hours" ((duration "26h30m").getHours == 26) true
 

@@ -42,6 +42,40 @@ def number : Value → Number
   | .unsigned value => .finite value 1
   | .double bits => doubleNumber bits
 
+/-- CEL-Go accepts a dynamic list position only after lossless conversion to
+Int64. A negative position can never designate an element. -/
+def listIndex? (position : Value) : Option Nat :=
+  match number position with
+  | .finite n d =>
+    if 0 ≤ n ∧ n.toNat < 2^63 * d ∧ n.toNat % d = 0 then some (n.toNat / d) else none
+  | _ => none
+
+/-- CEL-Go tries a lossless signed conversion first, then unsigned.
+Its checked signed conversion excludes both endpoints ±2^63. Compare
+the exact ratio to avoid rounding large, distinct map keys together. -/
+def doubleKey? (bits : UInt64) : Option (Int64 ⊕ UInt64) :=
+  match doubleNumber bits with
+  | .finite n d =>
+    if n % (d : Int) ≠ 0 then none else
+    let i := n / (d : Int)
+    if -(2^63) < i ∧ i < 2^63 then some (.inl (Int64.ofInt i))
+    else if 0 ≤ i ∧ i < 2^64 then some (.inr (UInt64.ofNat i.toNat))
+    else none
+  | _ => none
+
+def lookupDouble? (key : Float) (signed : Int64 → Option α) (unsigned : UInt64 → Option α) :
+    Option α :=
+  match doubleKey? key.toBits with
+  | some (.inl i) => signed i
+  | some (.inr u) => unsigned u
+  | none => none
+
+/-- Keep array lookup constant-time even for a dynamic numeric position.
+Normalize with the lookup laws in proofs, without reducing the entire
+binary64 ratio (which may have denominator 2^1074) during guard splitting. -/
+@[irreducible] def lookup? [GetElem? collection Nat α valid] (values : collection) (position : Value) : Option α :=
+  (listIndex? position).bind fun i => values[i]?
+
 /-- Round an integer magnitude to binary64, using nearest with ties to even. -/
 def integerBits (negative : Bool) (magnitude : Nat) : UInt64 :=
   if magnitude = 0 then 0

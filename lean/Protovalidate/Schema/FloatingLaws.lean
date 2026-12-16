@@ -58,15 +58,30 @@ open Cel.Source.Compiler
 def NumericOrder.float : NumericOrder Float :=
   ⟨Cel.floatEq, (fun a b => decide (a < b)), (fun a b => decide (a ≤ b))⟩
 
+private theorem doubleNumber_roundtrip (native : Cel.Source.Primitives.Native) [Floating native]
+    (bits : UInt64) : Cel.Source.Primitives.doubleNumber (Float.ofBits bits).toBits =
+      Cel.Source.Primitives.doubleNumber bits := by
+  rw [Floating.bits (native := native)]
+  unfold Cel.Source.canonicalDouble
+  split
+  · rename_i h
+    obtain ⟨e, m⟩ := h
+    change bits.toNat / 4503599627370496 % 2048 = 2047 at e
+    change bits.toNat % 4503599627370496 ≠ 0 at m
+    change Cel.Source.Primitives.Number.nan = _
+    simp [Cel.Source.Primitives.doubleNumber, Cel.Numeric.doubleNumber, e, m,
+      Cel.Source.Primitives.Number.ofNumeric]
+  · rfl
+
 theorem double_preserves (native : Cel.Source.Primitives.Native) [Floating native] :
     NumericOrder.Preserves (Primitives.ofCel native).doubleOrder NumericOrder.float Float.ofBits := by
   constructor <;> intro a b
   · have equal := double_equal native (Float.ofBits a) (Float.ofBits b)
-    simpa only [Floating.bits (native := native), NumericOrder.float] using equal
+    simpa only [Primitives.ofCel, doubleNumber_roundtrip native, NumericOrder.float] using equal
   · have less := double_less native (Float.ofBits a) (Float.ofBits b)
-    simpa only [Floating.bits (native := native), NumericOrder.float] using less
+    simpa only [Primitives.ofCel, doubleNumber_roundtrip native, NumericOrder.float] using less
   · have lessEqual := double_lessEqual native (Float.ofBits a) (Float.ofBits b)
-    simpa only [Floating.bits (native := native), NumericOrder.float] using lessEqual
+    simpa only [Primitives.ofCel, doubleNumber_roundtrip native, NumericOrder.float] using lessEqual
 
 theorem NumericRules.double_accepts (native : Cel.Source.Primitives.Native) [Floating native]
     (rules : NumericRules UInt64) (bits : UInt64) :
@@ -75,32 +90,32 @@ theorem NumericRules.double_accepts (native : Cel.Source.Primitives.Native) [Flo
   (double_preserves native).accepts rules bits
 
 @[simp] theorem float_bits (native : Cel.Source.Primitives.Native) [Floating native] (bits : UInt64) :
-    (Float.ofBits bits).toBits = bits := Floating.bits (native := native) bits
+    (Float.ofBits bits).toBits = Cel.Source.canonicalDouble bits := Floating.bits (native := native) bits
 
 theorem double_equal_right_bits (native : Cel.Source.Primitives.Native) [Floating native]
     (value : Float) (bits : UInt64) :
     (Primitives.ofCel native).doubleOrder.equal value.toBits bits = Cel.floatEq value (Float.ofBits bits) := by
-  simpa only [float_bits native] using double_equal native value (Float.ofBits bits)
+  simpa only [Primitives.ofCel, doubleNumber_roundtrip native] using double_equal native value (Float.ofBits bits)
 
 theorem double_less_right_bits (native : Cel.Source.Primitives.Native) [Floating native]
     (value : Float) (bits : UInt64) :
     (Primitives.ofCel native).doubleOrder.less value.toBits bits = decide (value < Float.ofBits bits) := by
-  simpa only [float_bits native] using double_less native value (Float.ofBits bits)
+  simpa only [Primitives.ofCel, doubleNumber_roundtrip native] using double_less native value (Float.ofBits bits)
 
 theorem double_less_left_bits (native : Cel.Source.Primitives.Native) [Floating native]
     (bits : UInt64) (value : Float) :
     (Primitives.ofCel native).doubleOrder.less bits value.toBits = decide (Float.ofBits bits < value) := by
-  simpa only [float_bits native] using double_less native (Float.ofBits bits) value
+  simpa only [Primitives.ofCel, doubleNumber_roundtrip native] using double_less native (Float.ofBits bits) value
 
 theorem double_lessEqual_right_bits (native : Cel.Source.Primitives.Native) [Floating native]
     (value : Float) (bits : UInt64) :
     (Primitives.ofCel native).doubleOrder.lessEqual value.toBits bits = decide (value ≤ Float.ofBits bits) := by
-  simpa only [float_bits native] using double_lessEqual native value (Float.ofBits bits)
+  simpa only [Primitives.ofCel, doubleNumber_roundtrip native] using double_lessEqual native value (Float.ofBits bits)
 
 theorem double_lessEqual_left_bits (native : Cel.Source.Primitives.Native) [Floating native]
     (bits : UInt64) (value : Float) :
     (Primitives.ofCel native).doubleOrder.lessEqual bits value.toBits = decide (Float.ofBits bits ≤ value) := by
-  simpa only [float_bits native] using double_lessEqual native (Float.ofBits bits) value
+  simpa only [Primitives.ofCel, doubleNumber_roundtrip native] using double_lessEqual native (Float.ofBits bits) value
 
 @[simp] theorem float_guard_less (native : Cel.Source.Primitives.Native) [Floating native]
     (a b : Float) : (Cel.floatOrderOk a b = true ∧ a < b) ↔ a < b := by

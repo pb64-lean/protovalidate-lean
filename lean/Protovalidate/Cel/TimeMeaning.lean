@@ -17,11 +17,14 @@ def durationChecked (nanoseconds : Int) : Option Int :=
 def timestampAddDuration (timestamp duration : Int) : Option Int :=
   timestampChecked (timestamp + duration)
 
-def timestampSubDuration (timestamp duration : Int) : Option Int :=
-  timestampChecked (timestamp - duration)
+def timestampSubDuration (timestamp duration : Int) : Option Int := do
+  let negated ← durationChecked (-duration)
+  timestampAddDuration timestamp negated
 
-def timestampDifference (left right : Int) : Option Int :=
-  durationChecked (left - right)
+def timestampDifference (left right : Int) : Option Int := do
+  let seconds := left / 1000000000 - right / 1000000000
+  let whole ← durationChecked (seconds * 1000000000)
+  durationChecked (whole + (left % 1000000000 - right % 1000000000))
 
 def durationAdd (left right : Int) : Option Int := durationChecked (left + right)
 def durationSub (left right : Int) : Option Int := durationChecked (left - right)

@@ -25,7 +25,7 @@ import (
 const schemaNS = "_root_.Protovalidate.Schema"
 const sourceNS = "_root_.Cel.Source"
 
-func schemaString(value string) string { return strconv.Quote(value) }
+func schemaString(value string) string { return celtolean.LeanString(value) }
 
 func schemaKind(field protoreflect.FieldDescriptor) string {
 	switch field.Kind() {
@@ -87,8 +87,10 @@ func schemaDefault(field protoreflect.FieldDescriptor) string {
 		return `.string ""`
 	case protoreflect.BytesKind:
 		return ".bytes []"
-	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return ".double 0"
+	case protoreflect.FloatKind:
+		return ".double (0.0 : Float32).toFloat.toBits"
+	case protoreflect.DoubleKind:
+		return ".double (0.0 : Float).toBits"
 	case protoreflect.Uint32Kind, protoreflect.Uint64Kind, protoreflect.Fixed32Kind, protoreflect.Fixed64Kind:
 		return ".unsigned 0"
 	default:
@@ -96,7 +98,23 @@ func schemaDefault(field protoreflect.FieldDescriptor) string {
 	}
 }
 
-func schemaScalar(field *protogen.Field, value string) string {
+// Base-only imports use names scoped to the module declaring the observation.
+func (fg *fileGen) importedObservationPrefix(path string) string {
+	prefix := fg.cfg.Prefix
+	if dep := fg.cfg.DepModules[path]; !fg.targets[path] && dep.Valid != "" {
+		prefix = dep.Valid
+	}
+	return "_root_." + protoModule(prefix, path) + ".Imported."
+}
+
+func (fg *fileGen) observationName(message *protogen.Message) string {
+	if fg.covered[message.Desc.ParentFile().Path()] {
+		return validQualified(message)
+	}
+	return fg.importedObservations + qualifyParts(string(message.Desc.FullName()))
+}
+
+func (fg *fileGen) schemaScalar(field *protogen.Field, value string) string {
 	value = "(" + value + ")"
 	switch field.Desc.Kind() {
 	case protoreflect.MessageKind:
@@ -106,7 +124,7 @@ func schemaScalar(field *protogen.Field, value string) string {
 		case "google.protobuf.Duration":
 			return ".duration " + value + ".toTotalNanos"
 		default:
-			return strings.TrimPrefix(validQualified(field.Message), "_root_.") + ".schemaValue " + value
+			return strings.TrimPrefix(fg.observationName(field.Message), "_root_.") + ".schemaValue " + value
 		}
 	case protoreflect.EnumKind:
 		return ".signed " + value + ".toInt32.toInt"
@@ -115,22 +133,22 @@ func schemaScalar(field *protogen.Field, value string) string {
 	}
 }
 
-func schemaContents(field *protogen.Field, value string) string {
+func (fg *fileGen) schemaContents(field *protogen.Field, value string) string {
 	if field.Desc.IsMap() {
 		key, item := field.Message.Fields[0], field.Message.Fields[1]
 		if schemaRecursiveField(field) {
 			value += ".entries"
-			return ".map (" + value + ".toList.attach.map fun entry => (" + schemaScalar(key, "entry.val.1") + ", " + schemaScalar(item, "entry.val.2") + "))"
+			return ".map (" + value + ".toList.attach.map fun entry => (" + fg.schemaScalar(key, "entry.val.1") + ", " + fg.schemaScalar(item, "entry.val.2") + "))"
 		}
-		return ".map (" + value + ".toList.map fun entry => (" + schemaScalar(key, "entry.1") + ", " + schemaScalar(item, "entry.2") + "))"
+		return ".map (" + value + ".toList.map fun entry => (" + fg.schemaScalar(key, "entry.1") + ", " + fg.schemaScalar(item, "entry.2") + "))"
 	}
 	if field.Desc.IsList() {
 		if schemaRecursiveField(field) {
-			return ".list (" + value + ".toList.attach.map fun item => " + schemaScalar(field, "item.val") + ")"
+			return ".list (" + value + ".toList.attach.map fun item => " + fg.schemaScalar(field, "item.val") + ")"
 		}
-		return ".list (" + value + ".toList.map fun item => " + schemaScalar(field, "item") + ")"
+		return ".list (" + value + ".toList.map fun item => " + fg.schemaScalar(field, "item") + ")"
 	}
-	return schemaScalar(field, value)
+	return fg.schemaScalar(field, value)
 }
 
 func schemaRecursiveField(field *protogen.Field) bool {
@@ -367,6 +385,13 @@ func (fg *fileGen) schemaContentsRules(field *protogen.Field, rules *validatepb.
 	return schemaAnd(parts), nil
 }
 
+// Only implicit floating fields distinguish the numeric zero used by field
+// rules from the bitwise presence stored in schemaValue for CEL selection.
+func implicitFloat(field protoreflect.FieldDescriptor) bool {
+	return !field.HasPresence() && !field.IsList() &&
+		(field.Kind() == protoreflect.FloatKind || field.Kind() == protoreflect.DoubleKind)
+}
+
 func (fg *fileGen) emitSchemaRules(w *strings.Builder, message *protogen.Message) error {
 	qualified := validQualified(message)
 	opts, _ := message.Desc.Options().(*descriptorpb.MessageOptions)
@@ -405,8 +430,12 @@ func (fg *fileGen) emitSchemaRules(w *strings.Builder, message *protogen.Message
 		if err != nil {
 			return fmt.Errorf("field %s: %w", field.Desc.FullName(), err)
 		}
-		parts = append(parts, fmt.Sprintf(".field (%s.schemaField%d.inMessageOneof [%s]) (%s)",
-			qualified, field.Desc.Number(), strings.Join(members, ", "), contents))
+		node := ".field"
+		if implicitFloat(field.Desc) {
+			node = ".implicitField"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s.schemaField%d.inMessageOneof [%s]) (%s)",
+			node, qualified, field.Desc.Number(), strings.Join(members, ", "), contents))
 	}
 	for _, rule := range withBareExpressions(annotation.GetCel(), annotation.GetCelExpression()) {
 		cel, err := schemaCEL(rule)
@@ -476,36 +505,42 @@ func (fg *fileGen) schemaScalarProofContents(field *protogen.Field, rules *valid
 	return true
 }
 
-func schemaRecognizerRules(rules *validatepb.FieldRules) bool {
-	if repeated := rules.GetRepeated(); repeated != nil && schemaRecognizerRules(repeated.GetItems()) {
-		return true
+// Proof parameters and their discharge lemmas must traverse precisely the
+// same active rules, including nested item, key and value annotations.
+func activeRules(rules *validatepb.FieldRules) []*validatepb.FieldRules {
+	if rules == nil || rules.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
+		return nil
 	}
-	if mapping := rules.GetMap(); mapping != nil &&
-		(schemaRecognizerRules(mapping.GetKeys()) || schemaRecognizerRules(mapping.GetValues())) {
-		return true
+	out := []*validatepb.FieldRules{rules}
+	for _, inner := range []*validatepb.FieldRules{rules.GetRepeated().GetItems(), rules.GetMap().GetKeys(), rules.GetMap().GetValues()} {
+		out = append(out, activeRules(inner)...)
 	}
-	str := rules.GetString()
-	if str.HasPattern() {
-		return true
-	}
-	message := str.ProtoReflect()
-	selected := message.WhichOneof(message.Descriptor().Oneofs().ByName("well_known"))
-	return selected != nil && message.Get(selected).Bool()
+	return out
 }
 
-func schemaFloatingRules(rules *validatepb.FieldRules) bool {
-	if rules.GetFloat() != nil || rules.GetDouble() != nil {
-		return true
+func schemaRecognizerRules(rules *validatepb.FieldRules) bool {
+	for _, rule := range activeRules(rules) {
+		str := rule.GetString()
+		if str.HasPattern() {
+			return true
+		}
+		message := str.ProtoReflect()
+		selected := message.WhichOneof(message.Descriptor().Oneofs().ByName("well_known"))
+		if selected != nil && message.Get(selected).Bool() {
+			return true
+		}
 	}
-	if repeated := rules.GetRepeated(); repeated != nil && schemaFloatingRules(repeated.GetItems()) {
-		return true
-	}
-	return rules.GetMap() != nil &&
-		(schemaFloatingRules(rules.GetMap().GetKeys()) || schemaFloatingRules(rules.GetMap().GetValues()))
+	return false
 }
 
 func schemaFieldFloating(field *protogen.Field, rules *validatepb.FieldRules) bool {
-	return schemaFloatingRules(rules) || ((field.Desc.Kind() == protoreflect.FloatKind || field.Desc.Kind() == protoreflect.DoubleKind) && rules.GetRepeated().GetUnique())
+	for _, rule := range activeRules(rules) {
+		if rule.GetFloat() != nil || rule.GetDouble() != nil ||
+			(rule.GetRepeated().GetUnique() && (field.Desc.Kind() == protoreflect.FloatKind || field.Desc.Kind() == protoreflect.DoubleKind)) {
+			return true
+		}
+	}
+	return false
 }
 
 func schemaNestedIncluded(field *protogen.Field, rules *validatepb.FieldRules) bool {
@@ -522,102 +557,113 @@ func schemaNestedIncluded(field *protogen.Field, rules *validatepb.FieldRules) b
 }
 
 func schemaFloatingEvidence(w *strings.Builder, rules *validatepb.FieldRules, indent string) {
-	if repeated := rules.GetRepeated(); repeated != nil {
-		schemaFloatingEvidence(w, repeated.GetItems(), indent)
-	}
-	if mapping := rules.GetMap(); mapping != nil {
-		schemaFloatingEvidence(w, mapping.GetKeys(), indent)
-		schemaFloatingEvidence(w, mapping.GetValues(), indent)
-	}
-	var raw protoreflect.Message
-	if rules.GetFloat() != nil {
-		raw = rules.GetFloat().ProtoReflect()
-	} else if rules.GetDouble() != nil {
-		raw = rules.GetDouble().ProtoReflect()
-	} else {
-		return
-	}
-	var lower, upper *float64
-	for _, name := range []string{"gt", "gte", "lt", "lte"} {
-		field := raw.Descriptor().Fields().ByName(protoreflect.Name(name))
-		if field != nil && raw.Has(field) {
-			value := raw.Get(field).Float()
-			if strings.HasPrefix(name, "g") {
-				lower = &value
-			} else {
-				upper = &value
-			}
+	for _, rules := range activeRules(rules) {
+		var raw protoreflect.Message
+		if rules.GetFloat() != nil {
+			raw = rules.GetFloat().ProtoReflect()
+		} else if rules.GetDouble() != nil {
+			raw = rules.GetDouble().ProtoReflect()
+		} else {
+			continue
 		}
-	}
-	if lower != nil && upper != nil {
-		ordered := *lower <= *upper
-		fmt.Fprintf(w, "%sset_option maxRecDepth 8192 in\n%sset_option exponentiation.threshold 2048 in\n", indent, indent)
-		fmt.Fprintf(w, "%shave boundOrder : (%s.Primitives.ofCel native).doubleOrder.lessEqual 0x%016x 0x%016x = %t := by\n", indent, schemaNS, math.Float64bits(*lower), math.Float64bits(*upper), ordered)
-		fmt.Fprintf(w, "%s  change (match (%s.Primitives.doubleNumber 0x%016x).compare (%s.Primitives.doubleNumber 0x%016x) with | .ok .lt | .ok .eq => true | _ => false) = %t\n", indent, sourceNS, math.Float64bits(*lower), sourceNS, math.Float64bits(*upper), ordered)
-		fmt.Fprintf(w, "%s  decide +kernel\n", indent)
-	}
-}
-
-func schemaMessageRecognizers(message *protogen.Message) bool {
-	seen := map[protoreflect.FullName]bool{}
-	var visit func(*protogen.Message) bool
-	visit = func(current *protogen.Message) bool {
-		if current == nil || seen[current.Desc.FullName()] {
-			return false
-		}
-		seen[current.Desc.FullName()] = true
-		for _, field := range current.Fields {
-			opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
-			rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
-			if rules.GetIgnore() != validatepb.Ignore_IGNORE_ALWAYS && (schemaRecognizerRules(rules) || (schemaNestedIncluded(field, rules) && visit(fieldMessage(field)))) {
-				return true
-			}
-		}
-		return false
-	}
-	return visit(message)
-}
-
-func (fg *fileGen) schemaMessageRequirements(message *protogen.Message) ([]string, error) {
-	seen := map[protoreflect.FullName]bool{}
-	var requirements []string
-	var visit func(*protogen.Message) error
-	visit = func(current *protogen.Message) error {
-		if current == nil || seen[current.Desc.FullName()] {
-			return nil
-		}
-		seen[current.Desc.FullName()] = true
-		certificates, err := schemaMessageCELCertificates(current)
-		if err != nil {
-			return err
-		}
-		requirements = append(requirements, schemaCertificateRequirements(certificates)...)
-		for _, field := range current.Fields {
-			opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
-			rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
-			if rules.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
-				continue
-			}
-			if schemaFieldFloating(field, rules) {
-				requirements = append(requirements, sourceNS+".Compiler.Floating native", sourceNS+".Compiler.FloatingClassification")
-			}
-			certificates, err := schemaCELCertificates(field, rules)
-			if err != nil {
-				return err
-			}
-			requirements = append(requirements, schemaCertificateRequirements(certificates)...)
-			if child := fieldMessage(field); child != nil && schemaNestedIncluded(field, rules) {
-				if info := fg.msgs[child.Desc.FullName()]; info != nil && info.needsValid {
-					if err := visit(child); err != nil {
-						return err
-					}
+		var lower, upper *float64
+		for _, name := range []string{"gt", "gte", "lt", "lte"} {
+			field := raw.Descriptor().Fields().ByName(protoreflect.Name(name))
+			if field != nil && raw.Has(field) {
+				value := raw.Get(field).Float()
+				if strings.HasPrefix(name, "g") {
+					lower = &value
+				} else {
+					upper = &value
 				}
 			}
 		}
-		return nil
+		if lower != nil && upper != nil {
+			ordered := *lower <= *upper
+			fmt.Fprintf(w, "%sset_option maxRecDepth 8192 in\n%sset_option exponentiation.threshold 2048 in\n", indent, indent)
+			fmt.Fprintf(w, "%shave boundOrder : (%s.Primitives.ofCel native).doubleOrder.lessEqual 0x%016x 0x%016x = %t := by\n", indent, schemaNS, math.Float64bits(*lower), math.Float64bits(*upper), ordered)
+			fmt.Fprintf(w, "%s  change (match (%s.Primitives.doubleNumber 0x%016x).compare (%s.Primitives.doubleNumber 0x%016x) with | .ok .lt | .ok .eq => true | _ => false) = %t\n", indent, sourceNS, math.Float64bits(*lower), sourceNS, math.Float64bits(*upper), ordered)
+			fmt.Fprintf(w, "%s  decide +kernel\n", indent)
+			if !ordered {
+				fmt.Fprintf(w, "%shave reversed : (%s.Primitives.ofCel native).doubleOrder.less 0x%016x 0x%016x = %t := by\n", indent, schemaNS, math.Float64bits(*upper), math.Float64bits(*lower), *upper < *lower)
+				fmt.Fprintf(w, "%s  change (match (%s.Primitives.doubleNumber 0x%016x).compare (%s.Primitives.doubleNumber 0x%016x) with | .ok .lt => true | _ => false) = %t\n", indent, sourceNS, math.Float64bits(*upper), sourceNS, math.Float64bits(*lower), *upper < *lower)
+				fmt.Fprintf(w, "%s  decide +kernel\n", indent)
+			}
+		}
 	}
-	err := visit(message)
-	return requirements, err
+}
+
+func (proof *SchemaProof) add(requirements ...string) {
+	for _, requirement := range requirements {
+		if !slices.ContainsFunc(proof.Requirements, func(existing string) bool {
+			return strings.TrimPrefix(existing, "_root_.") == strings.TrimPrefix(requirement, "_root_.")
+		}) {
+			proof.Requirements = append(proof.Requirements, requirement)
+		}
+	}
+}
+
+func (proof SchemaProof) instances() string {
+	var out strings.Builder
+	for _, requirement := range proof.Requirements {
+		fmt.Fprintf(&out, " [%s]", requirement)
+	}
+	return out.String()
+}
+
+func (proof *SchemaProof) addField(field *protogen.Field, rules *validatepb.FieldRules, certificates []schemaCELCertificate, nested SchemaProof) {
+	proof.Recognizers = proof.Recognizers || schemaRecognizerRules(rules) || nested.Recognizers
+	if schemaFieldFloating(field, rules) {
+		proof.add(sourceNS+".Compiler.Floating native", sourceNS+".Compiler.FloatingClassification")
+	}
+	proof.add(schemaCertificateRequirements(certificates)...)
+	proof.add(nested.Requirements...)
+}
+
+func (fg *fileGen) nestedSchemaProof(field *protogen.Field, rules *validatepb.FieldRules) (SchemaProof, error) {
+	child := fieldMessage(field)
+	if child == nil || !schemaNestedIncluded(field, rules) {
+		return SchemaProof{}, nil
+	}
+	if info := fg.msgs[child.Desc.FullName()]; info != nil && info.needsValid {
+		return fg.schemaProof(child)
+	}
+	return SchemaProof{}, nil
+}
+
+// Imported modules provide their actual theorem parameters. In particular,
+// the importing target may have different valid_deps for the same proto.
+func (fg *fileGen) schemaProof(message *protogen.Message) (SchemaProof, error) {
+	info := fg.msgs[message.Desc.FullName()]
+	if info.proof != nil {
+		return *info.proof, nil
+	}
+	owner := *fg
+	owner.importedObservations = fg.importedObservationPrefix(message.Desc.ParentFile().Path())
+	var proof SchemaProof
+	certificates, err := owner.schemaMessageCELCertificates(message)
+	if err != nil {
+		return SchemaProof{}, err
+	}
+	proof.add(schemaCertificateRequirements(certificates)...)
+	for _, field := range message.Fields {
+		opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
+		rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
+		if rules.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
+			continue
+		}
+		certificates, err := owner.schemaCELCertificates(field, rules)
+		if err != nil {
+			return SchemaProof{}, err
+		}
+		nested, err := fg.nestedSchemaProof(field, rules)
+		if err != nil {
+			return SchemaProof{}, err
+		}
+		proof.addField(field, rules, certificates, nested)
+	}
+	info.proof = &proof
+	return proof, nil
 }
 
 func schemaRecognizerUnfold() []string {
@@ -625,26 +671,21 @@ func schemaRecognizerUnfold() []string {
 }
 
 func schemaRegexEvidence(w *strings.Builder, rules *validatepb.FieldRules, indent string) {
-	if repeated := rules.GetRepeated(); repeated != nil {
-		schemaRegexEvidence(w, repeated.GetItems(), indent)
-	}
-	if mapping := rules.GetMap(); mapping != nil {
-		schemaRegexEvidence(w, mapping.GetKeys(), indent)
-		schemaRegexEvidence(w, mapping.GetValues(), indent)
-	}
-	var patterns []string
-	str := rules.GetString()
-	if str.HasPattern() {
-		patterns = append(patterns, str.GetPattern())
-	}
-	if str.GetUuid() {
-		patterns = append(patterns, celtolean.UUIDPattern)
-	}
-	if str.GetTuuid() {
-		patterns = append(patterns, celtolean.TUUIDPattern)
-	}
-	for index, pattern := range patterns {
-		fmt.Fprintf(w, "%shave pattern%d : Cel.Regex.accepts %s = true := by decide +kernel\n", indent, index, schemaString(pattern))
+	for _, rules := range activeRules(rules) {
+		var patterns []string
+		str := rules.GetString()
+		if str.HasPattern() {
+			patterns = append(patterns, str.GetPattern())
+		}
+		if str.GetUuid() {
+			patterns = append(patterns, celtolean.UUIDPattern)
+		}
+		if str.GetTuuid() {
+			patterns = append(patterns, celtolean.TUUIDPattern)
+		}
+		for index, pattern := range patterns {
+			fmt.Fprintf(w, "%shave pattern%d : Cel.Regex.accepts %s = true := by decide +kernel\n", indent, index, schemaString(pattern))
+		}
 	}
 }
 
@@ -707,13 +748,16 @@ func (fg *fileGen) emitScalarSchemaFields(w *strings.Builder, message *protogen.
 		if err != nil {
 			return err
 		}
-		certificates, err := schemaCELCertificates(field.f, rules)
+		certificates, err := fg.schemaCELCertificates(field.f, rules)
 		if err != nil {
 			return err
 		}
 		valueType := field.thisType
-		observed := schemaContents(field.f, "value")
+		observed := fg.schemaContents(field.f, "value")
 		present := descriptorHasText(field.f.Desc, "value")
+		if implicitFloat(field.f.Desc) {
+			present = schemaNS + ".nonzero (" + observed + ")"
+		}
 		if group := field.f.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
 			present = "true"
 		}
@@ -738,7 +782,7 @@ func (fg *fileGen) emitScalarSchemaFields(w *strings.Builder, message *protogen.
 		if field.shape == shapeOption {
 			valueType = "Option (" + valueType + ")"
 			present = "value.isSome"
-			observed = "(match value with | some item => " + schemaScalar(field.f, "item") + " | none => " + schemaDefault(field.f.Desc) + ")"
+			observed = "(match value with | some item => " + fg.schemaScalar(field.f, "item") + " | none => " + schemaDefault(field.f.Desc) + ")"
 			if field.constrained() {
 				inner, err := fg.renderProps(field, "item")
 				if err != nil {
@@ -753,29 +797,16 @@ func (fg *fileGen) emitScalarSchemaFields(w *strings.Builder, message *protogen.
 			}
 		}
 		assumptions := ""
-		recognizes := schemaRecognizerRules(rules) || (schemaNestedIncluded(field.f, rules) && schemaMessageRecognizers(fieldMessage(field.f)))
-		if recognizes {
+		nested, err := fg.nestedSchemaProof(field.f, rules)
+		if err != nil {
+			return err
+		}
+		var fieldProof SchemaProof
+		fieldProof.addField(field.f, rules, certificates, nested)
+		if fieldProof.Recognizers {
 			assumptions = " (recognized : " + sourceNS + ".Primitives.Recognizers native)"
 		}
-		if schemaFieldFloating(field.f, rules) {
-			assumptions += " [" + sourceNS + ".Compiler.Floating native] [" + sourceNS + ".Compiler.FloatingClassification]"
-		}
-		requirements := schemaCertificateRequirements(certificates)
-		if child := fieldMessage(field.f); child != nil && schemaNestedIncluded(field.f, rules) {
-			if info := fg.msgs[child.Desc.FullName()]; info != nil && info.needsValid {
-				nestedRequirements, err := fg.schemaMessageRequirements(child)
-				if err != nil {
-					return err
-				}
-				requirements = append(requirements, nestedRequirements...)
-			}
-		}
-		for _, requirement := range requirements {
-			if !strings.Contains(assumptions, "["+requirement+"]") &&
-				!strings.Contains(assumptions, "[_root_."+requirement+"]") {
-				assumptions += " [" + requirement + "]"
-			}
-		}
+		assumptions += fieldProof.instances()
 		fmt.Fprintf(w, "theorem %s_preserves (native : %s.Primitives.Native)%s (value : %s) :\n", name, sourceNS, assumptions, valueType)
 		fmt.Fprintf(w, "    (%s) ↔ (%s.inMessageOneof [%s]).Accepts (%s) (%s.MessageRules.Accepts native (%s) (%s)) := by\n", predicate, name, strings.Join(members, ", "), present, schemaNS, contents, observed)
 		schemaRegexEvidence(w, rules, "  ")
@@ -791,7 +822,7 @@ func (fg *fileGen) emitScalarSchemaFields(w *strings.Builder, message *protogen.
 		if child := fieldMessage(field.f); child != nil && schemaNestedIncluded(field.f, rules) {
 			if info := fg.msgs[child.Desc.FullName()]; info != nil && info.needsValid {
 				args := ""
-				if schemaMessageRecognizers(child) {
+				if nested.Recognizers {
 					args = " recognized"
 				}
 				fmt.Fprintf(w, "  have childSchema := %s.schema_preserves native%s\n", validQualified(child), args)
@@ -811,9 +842,9 @@ func (fg *fileGen) emitScalarSchemaFields(w *strings.Builder, message *protogen.
 				}
 				fmt.Fprintf(w, "  have %s := %s.schemaCel%d%s_preserves native%s\n", proof, qualified, field.f.Desc.Number(), checked.name, arg)
 				if checked.valueType == "" {
-					observation := schemaContents(field.f, "value")
+					observation := fg.schemaContents(field.f, "value")
 					if field.shape == shapeOption {
-						observation = schemaScalar(field.f, "value")
+						observation = fg.schemaScalar(field.f, "value")
 					}
 					fmt.Fprintf(w, "  change (%s) ↔ %s.accepts (%s.eval native %d (%s.Environment.forValue native (%s)) %s) at %s\n", checked.Predicate, sourceNS, sourceNS, checked.Source.Depth, sourceNS, observation, checked.Source.Expr, proof)
 				} else {
@@ -839,38 +870,70 @@ func (fg *fileGen) emitScalarSchemaFields(w *strings.Builder, message *protogen.
 		}
 		if schemaFieldFloating(field.f, rules) {
 			fmt.Fprintf(w, "  all_goals try simp only [%s.float_isZero native, %s.float32_isZero native]\n", schemaNS, schemaNS)
+			unfold = append(unfold, "List.exists_mem_cons", "List.forall_mem_cons", "- List.mem_cons")
 			for _, name := range []string{"double_equal_right_bits", "double_less_right_bits", "double_less_left_bits", "double_lessEqual_right_bits", "double_lessEqual_left_bits", "double_finite", "float_guard_less", "float_guard_lessEqual", "float_guard_greater", "float_guard_greaterEqual"} {
 				unfold = append(unfold, schemaNS+"."+name+" native")
 			}
 		}
 		fmt.Fprintf(w, "  all_goals simp_all [%s]\n", strings.Join(unfold, ", "))
 		w.WriteString("  all_goals try simp_all [Protovalidate.Schema.Primitives.ofCel, Protovalidate.Schema.ScalarEquality.signed_equal, Protovalidate.Schema.ScalarEquality.unsigned_equal, Protovalidate.Schema.ScalarEquality.string_equal, Protovalidate.Schema.ScalarEquality.boolean_equal, Protovalidate.Schema.ScalarEquality.bytes_equal, Protovalidate.Schema.ScalarEquality.double_equal, Cel.contains, Cel.Contains.contains]\n")
-		w.WriteString("  all_goals try simp_all [and_assoc, and_left_comm, and_comm]\n")
+		w.WriteString("  all_goals try simp_all [and_assoc, and_left_comm, and_comm, Decidable.or_iff_not_imp_left]\n")
 		w.WriteString("  all_goals intros\n  all_goals exact forall_comm\n\n")
 	}
 	return nil
 }
 
-func schemaObservationNames(message *protogen.Message) []string {
-	names := []string{sourceNS + ".Environment.forValue"}
-	seen := map[protoreflect.FullName]bool{}
-	var visit func(*protogen.Message)
-	visit = func(current *protogen.Message) {
-		if current == nil || seen[current.Desc.FullName()] || strings.HasPrefix(string(current.Desc.FullName()), "google.protobuf.") {
+// Follow the observations used by each selection. Two modules can observe
+// the same descriptor, so deduplicate by declaration rather than proto name.
+func (fg *fileGen) walkObservations(message *protogen.Message, emit func(*protogen.Message, string)) {
+	seen := map[string]bool{}
+	var visit func(*protogen.Message, string)
+	visit = func(current *protogen.Message, owner string) {
+		if current == nil || strings.HasPrefix(string(current.Desc.FullName()), "google.protobuf.") {
 			return
 		}
-		seen[current.Desc.FullName()] = true
-		names = append(names, validQualified(current)+".SchemaDefaults.field", validQualified(current)+".schemaDefaultField")
-		for _, field := range current.Fields {
-			names = append(names, fmt.Sprintf("%s.schemaHas%d", validQualified(current), field.Desc.Number()))
-			names = append(names, fmt.Sprintf("%s.schemaSelect%d", validQualified(current), field.Desc.Number()))
-			if field.Desc.Kind() == protoreflect.EnumKind && !field.Desc.IsList() && !field.Desc.IsMap() {
-				names = append(names, fmt.Sprintf("%s.SchemaDefaults.enum%d (native := native)", validQualified(current), field.Desc.Number()))
+		path := current.Desc.ParentFile().Path()
+		name := fg.observationName(current)
+		if owner != "" && (!fg.covered[path] || fg.cfg.DepModules[owner].BaseOnly[path]) {
+			name = fg.importedObservationPrefix(owner) + qualifyParts(string(current.Desc.FullName()))
+		} else if fg.covered[path] {
+			owner = path
+			// Certificates can use a transitive SchemaDefaults class even
+			// when the corresponding schemaValue is defined in a dependency.
+			if fg.imports != nil {
+				fg.imports[path] = true
 			}
-			visit(fieldMessage(field))
+		}
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		emit(current, name)
+		for _, field := range current.Fields {
+			// Singular fields embed the owner's schemaValue. Collection
+			// lookups and iteration use the element's Reflect in this module.
+			childOwner := owner
+			if field.Desc.IsList() || field.Desc.IsMap() {
+				childOwner = ""
+			}
+			visit(fieldMessage(field), childOwner)
 		}
 	}
-	visit(message)
+	visit(message, "")
+}
+
+func (fg *fileGen) schemaObservationNames(message *protogen.Message) []string {
+	names := []string{sourceNS + ".Environment.forValue"}
+	fg.walkObservations(message, func(current *protogen.Message, name string) {
+		names = append(names, name+".SchemaDefaults.field", name+".schemaDefaultField")
+		for _, field := range current.Fields {
+			names = append(names, fmt.Sprintf("%s.schemaHas%d", name, field.Desc.Number()))
+			names = append(names, fmt.Sprintf("%s.schemaSelect%d", name, field.Desc.Number()))
+			if field.Desc.Kind() == protoreflect.EnumKind && !field.Desc.IsList() && !field.Desc.IsMap() {
+				names = append(names, fmt.Sprintf("%s.SchemaDefaults.enum%d (native := native)", name, field.Desc.Number()))
+			}
+		}
+	})
 	return names
 }
 
@@ -881,29 +944,30 @@ func schemaDirectSelector(field *protogen.Field) bool {
 	return field.Desc.IsList() || field.Desc.Kind() != protoreflect.MessageKind
 }
 
-func emitSchemaSelectors(w *strings.Builder, message *protogen.Message) {
-	qualified := validQualified(message)
+func (fg *fileGen) emitSchemaSelectors(w *strings.Builder, message *protogen.Message) {
+	qualified := fg.observationName(message)
 	base := baseQualified(message.Desc.FullName())
 	for _, field := range message.Fields {
 		name := string(field.Desc.Name())
-		access := "value." + celtolean.LeanIdent(name)
+		ident := celtolean.ProtoFieldIdent(name)
+		access := "value." + ident
 		present := descriptorHasText(field.Desc, access)
 		if field.Desc.HasPresence() {
 			present = access + ".isSome"
 		}
 		if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
 			access = "value." + celtolean.LeanIdent(string(group.Name()))
-			present = access + ".any (· matches ." + celtolean.LeanIdent(name) + " _)"
+			present = access + ".any (· matches ." + ident + " _)"
 		}
 		fmt.Fprintf(w, "theorem %s.schemaHas%d (native : %s.Primitives.Native) (value : %s) :\n", qualified, field.Desc.Number(), sourceNS, base)
 		fmt.Fprintf(w, "    %s.select native (%s.schemaValue value) %s true = .ok (.boolean (%s)) := by\n", sourceNS, qualified, schemaString(name), present)
 		fmt.Fprintf(w, "  rw [%s.schemaValue]\n  simp [%s.select, %s.Value.field?, List.find?]\n\n", qualified, sourceNS, sourceNS)
 		if !schemaDirectSelector(field) {
-			contents := schemaContents(field, access)
+			contents := fg.schemaContents(field, access)
 			if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
-				contents = "(match " + access + " with | some (." + celtolean.LeanIdent(name) + " item) => " + schemaScalar(field, "item") + " | _ => " + schemaDefault(field.Desc) + ")"
+				contents = "(match " + access + " with | some (." + ident + " item) => " + fg.schemaScalar(field, "item") + " | _ => " + schemaDefault(field.Desc) + ")"
 			} else if field.Desc.HasPresence() {
-				contents = "(match " + access + " with | some item => " + schemaScalar(field, "item") + " | none => " + schemaDefault(field.Desc) + ")"
+				contents = "(match " + access + " with | some item => " + fg.schemaScalar(field, "item") + " | none => " + schemaDefault(field.Desc) + ")"
 			}
 			fmt.Fprintf(w, "theorem %s.schemaSelect%d (native : %s.Primitives.Native) (value : %s) :\n", qualified, field.Desc.Number(), sourceNS, base)
 			fmt.Fprintf(w, "    %s.select native (%s.schemaValue value) %s false = .ok (%s) := by\n", sourceNS, qualified, schemaString(name), contents)
@@ -917,7 +981,7 @@ func emitSchemaSelectors(w *strings.Builder, message *protogen.Message) {
 		}
 		view := access
 		if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
-			view = "(match " + access + " with | some (." + celtolean.LeanIdent(name) + " item) => item | _ => " + descriptorDefaultText(field.Desc) + ")"
+			view = "(match " + access + " with | some (." + ident + " item) => item | _ => " + descriptorDefaultText(field.Desc) + ")"
 		} else if field.Desc.HasPresence() {
 			view = "(" + access + ".getD " + descriptorDefaultText(field.Desc) + ")"
 		}
@@ -937,13 +1001,14 @@ func emitSchemaSelectors(w *strings.Builder, message *protogen.Message) {
 			fmt.Fprintf(w, "    all_goals simp [%s.select, %s.Value.field?, List.find?, %s.reflect, %s.Reflect.reflect, %s.SchemaDefaults.enum%d (native := native)]\n\n", sourceNS, sourceNS, sourceNS, sourceNS, qualified, field.Desc.Number())
 			continue
 		}
-		if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
-			fmt.Fprintf(w, "  cases %s with\n  | none => rfl\n  | some item => cases item <;> rfl\n\n", access)
-			continue
-		} else if field.Desc.HasPresence() {
+		if field.Desc.HasPresence() {
 			fmt.Fprintf(w, "  cases %s\n", access)
+			if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
+				w.WriteString("  case' some item => cases item\n")
+			}
 		}
-		fmt.Fprintf(w, "  all_goals simp [%s.select, %s.Value.field?, List.find?, %s.reflect, %s.Reflect.reflect, List.attach_map_val]\n\n", sourceNS, sourceNS, sourceNS, sourceNS)
+		fmt.Fprintf(w, "  all_goals simp [%s.select, %s.Value.field?, List.find?, %s.reflect, %s.Reflect.reflect, List.attach_map_val]\n", sourceNS, sourceNS, sourceNS, sourceNS)
+		w.WriteString("\n")
 	}
 }
 
@@ -976,7 +1041,8 @@ func schemaObservationCases(message *protogen.Message, expression string) (optio
 			if field == nil || field.IsMap() || field.IsList() {
 				break
 			}
-			storage := prefix + "." + celtolean.LeanIdent(component)
+			ident := celtolean.ProtoFieldIdent(component)
+			storage := prefix + "." + ident
 			if group := field.ContainingOneof(); group != nil && !group.IsSynthetic() {
 				storage = prefix + "." + celtolean.LeanIdent(string(group.Name()))
 				if !seen[storage] {
@@ -984,7 +1050,7 @@ func schemaObservationCases(message *protogen.Message, expression string) (optio
 					oneofTypes = append(oneofTypes, baseQualified(current.FullName())+"."+celtolean.LeanIdent(string(group.Name())+"_Type"))
 					seen[storage] = true
 				}
-				prefix = "(match " + storage + " with | some (." + celtolean.LeanIdent(component) + " item) => item | _ => " + descriptorDefaultText(field) + ")"
+				prefix = "(match " + storage + " with | some (." + ident + " item) => item | _ => " + descriptorDefaultText(field) + ")"
 			} else if field.HasPresence() {
 				if !seen[storage] {
 					options = append(options, storage)
@@ -1003,21 +1069,11 @@ func schemaObservationCases(message *protogen.Message, expression string) (optio
 	return options, oneofs, oneofTypes
 }
 
-func schemaDescriptorRequirements(message *protogen.Message) []string {
+func (fg *fileGen) schemaDescriptorRequirements(message *protogen.Message) []string {
 	var requirements []string
-	seen := map[protoreflect.FullName]bool{}
-	var visit func(*protogen.Message)
-	visit = func(current *protogen.Message) {
-		if current == nil || seen[current.Desc.FullName()] || strings.HasPrefix(string(current.Desc.FullName()), "google.protobuf.") {
-			return
-		}
-		seen[current.Desc.FullName()] = true
-		requirements = append(requirements, validQualified(current)+".SchemaDefaults native")
-		for _, field := range current.Fields {
-			visit(fieldMessage(field))
-		}
-	}
-	visit(message)
+	fg.walkObservations(message, func(_ *protogen.Message, name string) {
+		requirements = append(requirements, name+".SchemaDefaults native")
+	})
 	return requirements
 }
 
@@ -1028,11 +1084,11 @@ type schemaCELCertificate struct {
 	observed  string
 }
 
-func schemaCELCertificates(field *protogen.Field, rules *validatepb.FieldRules) ([]schemaCELCertificate, error) {
-	return schemaCELContentsCertificates(field, rules, false, "")
+func (fg *fileGen) schemaCELCertificates(field *protogen.Field, rules *validatepb.FieldRules) ([]schemaCELCertificate, error) {
+	return fg.schemaCELContentsCertificates(field, rules, false, "")
 }
 
-func schemaCELContentsCertificates(field *protogen.Field, rules *validatepb.FieldRules, item bool, suffix string) ([]schemaCELCertificate, error) {
+func (fg *fileGen) schemaCELContentsCertificates(field *protogen.Field, rules *validatepb.FieldRules, item bool, suffix string) ([]schemaCELCertificate, error) {
 	if rules.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
 		return nil, nil
 	}
@@ -1044,12 +1100,12 @@ func schemaCELContentsCertificates(field *protogen.Field, rules *validatepb.Fiel
 		}
 		options, oneofs, oneofTypes := schemaObservationCases(fieldMessage(field), rule.GetExpression())
 		checked, err := celtolean.Certify(rule.GetExpression(), attrs.options(celtolean.Options{Var: "value", FixedVar: true}), celtolean.CertificateOptions{
-			Native: "native", Environment: schemaCELEnvironment(), ObservationSimp: schemaObservationNames(fieldMessage(field)), ObservationCases: options, ObservationOneofs: oneofs, ObservationOneofTypes: oneofTypes,
+			Native: "native", Environment: schemaCELEnvironment(), ObservationSimp: fg.schemaObservationNames(fieldMessage(field)), ObservationCases: options, ObservationOneofs: oneofs, ObservationOneofTypes: oneofTypes,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("field %s CEL %s certificate: %w", field.Desc.FullName(), rule.GetId(), err)
 		}
-		checked.Requirements = append(checked.Requirements, schemaDescriptorRequirements(fieldMessage(field))...)
+		checked.Requirements = append(checked.Requirements, fg.schemaDescriptorRequirements(fieldMessage(field))...)
 		valueType := ""
 		if item {
 			valueType, err = scalarText(field.Desc.Kind(), enumDesc(field), msgDesc(field))
@@ -1057,7 +1113,7 @@ func schemaCELContentsCertificates(field *protogen.Field, rules *validatepb.Fiel
 				return nil, err
 			}
 		}
-		certificates = append(certificates, schemaCELCertificate{checked, fmt.Sprintf("%s_%d", suffix, index), valueType, schemaScalar(field, "value")})
+		certificates = append(certificates, schemaCELCertificate{checked, fmt.Sprintf("%s_%d", suffix, index), valueType, fg.schemaScalar(field, "value")})
 	}
 	if field.Desc.IsMap() && !item {
 		for index, name := range []string{"keys", "values"} {
@@ -1065,14 +1121,14 @@ func schemaCELContentsCertificates(field *protogen.Field, rules *validatepb.Fiel
 			if index == 1 {
 				inner = rules.GetMap().GetValues()
 			}
-			children, err := schemaCELContentsCertificates(field.Message.Fields[index], inner, true, "_"+name)
+			children, err := fg.schemaCELContentsCertificates(field.Message.Fields[index], inner, true, "_"+name)
 			if err != nil {
 				return nil, err
 			}
 			certificates = append(certificates, children...)
 		}
 	} else if field.Desc.IsList() && !item {
-		children, err := schemaCELContentsCertificates(field, rules.GetRepeated().GetItems(), true, "_item")
+		children, err := fg.schemaCELContentsCertificates(field, rules.GetRepeated().GetItems(), true, "_item")
 		if err != nil {
 			return nil, err
 		}
@@ -1110,7 +1166,7 @@ func schemaMessageOptions(message *protogen.Message, expression, root string) (c
 		if found {
 			views[name] = view
 		} else {
-			access := root + "." + celtolean.LeanIdent(name)
+			access := root + "." + celtolean.ProtoFieldIdent(name)
 			views[name] = celtolean.ThisField{Text: access, Has: descriptorHasText(field.Desc, access)}
 		}
 	}
@@ -1121,7 +1177,7 @@ func schemaMessageOptions(message *protogen.Message, expression, root string) (c
 	return attrs.options(celtolean.Options{Var: root, FixedVar: true, ThisFields: views, PathFields: paths}), nil
 }
 
-func schemaMessageCELCertificates(message *protogen.Message) ([]schemaCELCertificate, error) {
+func (fg *fileGen) schemaMessageCELCertificates(message *protogen.Message) ([]schemaCELCertificate, error) {
 	opts, _ := message.Desc.Options().(*descriptorpb.MessageOptions)
 	rules, _ := proto.GetExtension(opts, validatepb.E_Message).(*validatepb.MessageRules)
 	var certificates []schemaCELCertificate
@@ -1132,19 +1188,19 @@ func schemaMessageCELCertificates(message *protogen.Message) ([]schemaCELCertifi
 		}
 		options, oneofs, oneofTypes := schemaObservationCases(message, rule.GetExpression())
 		checked, err := celtolean.Certify(rule.GetExpression(), translation, celtolean.CertificateOptions{
-			Native: "native", Environment: schemaCELEnvironment(), ObservationSimp: schemaObservationNames(message), ObservationCases: options, ObservationOneofs: oneofs, ObservationOneofTypes: oneofTypes,
+			Native: "native", Environment: schemaCELEnvironment(), ObservationSimp: fg.schemaObservationNames(message), ObservationCases: options, ObservationOneofs: oneofs, ObservationOneofTypes: oneofTypes,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("message %s CEL %s certificate: %w", message.Desc.FullName(), rule.GetId(), err)
 		}
-		checked.Requirements = append(checked.Requirements, schemaDescriptorRequirements(message)...)
+		checked.Requirements = append(checked.Requirements, fg.schemaDescriptorRequirements(message)...)
 		certificates = append(certificates, schemaCELCertificate{checked, fmt.Sprintf("_%d", index), baseQualified(message.Desc.FullName()), validQualified(message) + ".schemaValue value"})
 	}
 	return certificates, nil
 }
 
-func emitSchemaCELMessages(w *strings.Builder, message *protogen.Message) error {
-	certificates, err := schemaMessageCELCertificates(message)
+func (fg *fileGen) emitSchemaCELMessages(w *strings.Builder, message *protogen.Message) error {
+	certificates, err := fg.schemaMessageCELCertificates(message)
 	if err != nil {
 		return err
 	}
@@ -1164,7 +1220,7 @@ func emitSchemaReconstruction(w *strings.Builder, message *protogen.Message, fie
 	var required, evidence []string
 	for _, oneof := range oneofs {
 		if oneof.required {
-			required = append(required, "value."+oneof.leanName+".isSome = true")
+			required = append(required, "value."+oneof.baseName()+".isSome = true")
 			evidence = append(evidence, "valid."+oneof.presenceConj)
 		}
 	}
@@ -1180,7 +1236,7 @@ func emitSchemaReconstruction(w *strings.Builder, message *protogen.Message, fie
 	fmt.Fprintf(w, "theorem %s.schema_observe_ofPred (value : %s) (valid : %s.ValidPred value) :\n", qualified, baseQualified(message.Desc.FullName()), qualified)
 	fmt.Fprintf(w, "    %s.schemaValue ((%s.ofPred value valid).toBase) = %s.schemaValue value := by\n", qualified, qualified, qualified)
 	for index, oneof := range oneofs {
-		fmt.Fprintf(w, "  all_goals cases case%d : value.%s\n  all_goals try (case' some selected => have typed : %s := selected; clear typed; cases selected)\n", index, oneof.leanName, oneof.baseSum)
+		fmt.Fprintf(w, "  all_goals cases case%d : value.%s\n  all_goals try (case' some selected => have typed : %s := selected; clear typed; cases selected)\n", index, oneof.baseName(), oneof.baseSum)
 		if oneof.required {
 			fmt.Fprintf(w, "  all_goals try (have present := valid.%s; simp only [case%d, Option.isSome_none, Bool.false_eq_true] at present)\n", oneof.presenceConj, index)
 		}
@@ -1200,7 +1256,7 @@ func emitSchemaReconstruction(w *strings.Builder, message *protogen.Message, fie
 		}
 		name := fmt.Sprintf("selected%d", field.f.Desc.Number())
 		optionCases = append(optionCases, name)
-		fmt.Fprintf(w, "  all_goals rcases Option.eq_none_or_eq_some value.%s with %s | ⟨selectedValue, %s⟩\n", field.leanName, name, name)
+		fmt.Fprintf(w, "  all_goals rcases Option.eq_none_or_eq_some value.%s with %s | ⟨selectedValue, %s⟩\n", field.baseName(), name, name)
 		if field.required {
 			fmt.Fprintf(w, "  all_goals try (solve | have present := valid.%s; simp only [%s, Option.isSome_none, Bool.false_eq_true] at present)\n", field.presenceConj, name)
 			fmt.Fprintf(w, "  all_goals try simp only [%s.mapRequired_selected (selected := %s)]\n", schemaNS, name)
@@ -1256,7 +1312,7 @@ func (fg *fileGen) emitSchemaCELFields(w *strings.Builder, message *protogen.Mes
 		if rules.GetIgnore() == validatepb.Ignore_IGNORE_ALWAYS {
 			continue
 		}
-		certificates, err := schemaCELCertificates(field.f, rules)
+		certificates, err := fg.schemaCELCertificates(field.f, rules)
 		if err != nil {
 			return err
 		}
@@ -1274,10 +1330,6 @@ func (fg *fileGen) emitSchemaCELFields(w *strings.Builder, message *protogen.Mes
 			}
 			fmt.Fprintf(w, "theorem %s.schemaCel%d%s_preserves (native : %s.Primitives.Native)%s (value : %s) :\n", validQualified(message), field.f.Desc.Number(), checked.name, sourceNS, requirements.String(), valueType)
 			fmt.Fprintf(w, "    (%s) ↔ %s.accepts (%s.eval native %d %s %s) := %s\n\n", checked.Predicate, sourceNS, sourceNS, checked.Source.Depth, schemaCELEnvironment(), checked.Source.Expr, checked.Proof)
-			if checked.valueType == "" && field.nested != nil && field.shape == shapeList && field.constrained() {
-				fmt.Fprintf(w, "theorem %s.schemaCel%d%s_validated_preserves (native : %s.Primitives.Native)%s (value : %s) :\n", validQualified(message), field.f.Desc.Number(), checked.name, sourceNS, requirements.String(), field.thisType)
-				fmt.Fprintf(w, "    (%s) ↔ %s.accepts (%s.eval native %d %s %s) := %s\n\n", checked.Predicate, sourceNS, sourceNS, checked.Source.Depth, schemaCELEnvironment(), checked.Source.Expr, checked.Proof)
-			}
 		}
 	}
 	return nil
@@ -1291,7 +1343,7 @@ func (fg *fileGen) emitSchemaArrayLocals(w *strings.Builder, message *protogen.M
 		qualified, child := validQualified(message), validQualified(field.nested.msg)
 		opts, _ := field.f.Desc.Options().(*descriptorpb.FieldOptions)
 		rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
-		certificates, err := schemaCELCertificates(field.f, rules)
+		certificates, err := fg.schemaCELCertificates(field.f, rules)
 		if err != nil {
 			return err
 		}
@@ -1300,7 +1352,8 @@ func (fg *fileGen) emitSchemaArrayLocals(w *strings.Builder, message *protogen.M
 			fmt.Fprintf(&requirements, " [%s]", requirement)
 		}
 		mapped := "(Protovalidate.mapArray value " + child + ".ofPred valid)"
-		left, err := fg.renderProps(field, mapped)
+		projected := field.ruleSubject(mapped)
+		left, err := fg.renderProps(field, projected)
 		if err != nil {
 			return err
 		}
@@ -1310,25 +1363,27 @@ func (fg *fileGen) emitSchemaArrayLocals(w *strings.Builder, message *protogen.M
 		}
 		fmt.Fprintf(w, "theorem %s.schemaField%d_local_preserves (native : %s.Primitives.Native)%s (value : Array %s)\n", qualified, field.f.Desc.Number(), sourceNS, requirements.String(), baseQualified(field.nested.msg.Desc.FullName()))
 		fmt.Fprintf(w, "    (valid : ∀ item ∈ value, %s.ValidPred item) : (%s) ↔ (%s) := by\n", child, left, right)
-		fmt.Fprintf(w, "  have observed : %s.reflect %s = %s.reflect value :=\n    %s.mapArray_reflect value %s.ofPred valid %s.schema_observe_ofPred\n", sourceNS, mapped, sourceNS, schemaNS, child, child)
+		fmt.Fprintf(w, "  have observed : %s.reflect %s = %s.reflect value := by\n", sourceNS, projected, sourceNS)
+		fmt.Fprintf(w, "    simp only [%s.reflect, %s.Reflect.reflect, Array.toList_map, List.map_map, Function.comp_def]\n", sourceNS, sourceNS)
+		fmt.Fprintf(w, "    exact congrArg %s.Value.list (%s.mapArray_observe_list value %s.ofPred valid (fun item => %s.schemaValue item.toBase) %s.schemaValue %s.schema_observe_ofPred)\n", sourceNS, schemaNS, child, child, child, child)
 		var same []string
 		for index, checked := range certificates {
 			if checked.valueType != "" {
 				continue
 			}
-			fmt.Fprintf(w, "  have mapped%d := %s.schemaCel%d%s_validated_preserves native %s\n", index, qualified, field.f.Desc.Number(), checked.name, mapped)
+			fmt.Fprintf(w, "  have mapped%d := %s.schemaCel%d%s_preserves native %s\n", index, qualified, field.f.Desc.Number(), checked.name, projected)
 			fmt.Fprintf(w, "  have original%d := %s.schemaCel%d%s_preserves native value\n", index, qualified, field.f.Desc.Number(), checked.name)
 			fmt.Fprintf(w, "  rw [observed] at mapped%d\n  have same%d := mapped%d.trans original%d.symm\n  clear mapped%d original%d\n", index, index, index, index, index, index)
 			same = append(same, fmt.Sprintf("same%d", index))
 		}
-		lemmas := append(same, "Protovalidate.size_mapArray", "Array.isEmpty_iff_size_eq_zero")
-		fmt.Fprintf(w, "  simp [%s]\n\n", strings.Join(lemmas, ", "))
+		lemmas := append(same, "Array.size_map", "Protovalidate.size_mapArray", "Array.isEmpty_iff_size_eq_zero")
+		fmt.Fprintf(w, "  simp only [%s]\n\n", strings.Join(lemmas, ", "))
 	}
 	return nil
 }
 
 func (fg *fileGen) emitSchemaMessageLocals(w *strings.Builder, message *protogen.Message, fields []*fieldPlan, oneofs []*oneofPlan, props []*propPlan, proofTypes map[string]string, baseVar string) ([]int, error) {
-	certificates, err := schemaMessageCELCertificates(message)
+	certificates, err := fg.schemaMessageCELCertificates(message)
 	if err != nil {
 		return nil, err
 	}
@@ -1348,7 +1403,9 @@ func (fg *fileGen) emitSchemaMessageLocals(w *strings.Builder, message *protogen
 		}
 		changed := false
 		for _, field := range fields {
-			changed = changed || (used[field.protoName] && field.nested != nil)
+			// A refined Option also changes the receiver of a message rule.
+			// Split on presence before comparing its view to the base value.
+			changed = changed || (used[field.protoName] && (field.nested != nil || field.viewName != ""))
 		}
 		if !changed {
 			continue
@@ -1400,7 +1457,7 @@ func (fg *fileGen) emitSchemaMessageLocals(w *strings.Builder, message *protogen
 		for _, field := range fields {
 			if used[field.protoName] && field.nested != nil && field.shape == shapeOption && field.mainConj != "" {
 				child := validQualified(field.nested.msg)
-				fmt.Fprintf(w, "  have present%d : ∀ item, %s.%s = some item → %s.schemaRequiredPresence item :=\n    fun item selected => %s.schema_required_presence item (%s item selected)\n", field.f.Desc.Number(), baseVar, field.leanName, child, child, field.mainConj)
+				fmt.Fprintf(w, "  have present%d : ∀ item, %s.%s = some item → %s.schemaRequiredPresence item :=\n    fun item selected => %s.schema_required_presence item (%s item selected)\n", field.f.Desc.Number(), baseVar, field.baseName(), child, child, field.mainConj)
 			}
 		}
 		options, groups, groupTypes := schemaObservationCases(message, prop.rule.GetExpression())
@@ -1423,6 +1480,13 @@ func (fg *fileGen) emitSchemaMessageLocals(w *strings.Builder, message *protogen
 		for _, field := range fields {
 			if field.viewName != "" {
 				lemmas = append(lemmas, qualified+"."+field.viewName)
+				// Preserve the subtypeOption expression until its projected
+				// value has been recovered through the child's toBase.
+				if used[field.protoName] && field.nested != nil && field.shape == shapeOption {
+					child := validQualified(field.nested.msg)
+					fmt.Fprintf(w, "  all_goals try simp only [%s.%s, %s.ofPred, %s.toBase, Protovalidate.mapOption, %s.subtypeOption_value, Option.map_some, Option.getD_some]\n",
+						qualified, field.viewName, child, child, schemaNS)
+				}
 			}
 		}
 		seen := map[protoreflect.FullName]bool{}
@@ -1468,14 +1532,17 @@ func (fg *fileGen) emitSchemaMessageLocals(w *strings.Builder, message *protogen
 				lemmas = append(lemmas, home+"."+member.accName)
 			}
 		}
-		lemmas = append(lemmas, "Protovalidate.mapOption", "Protovalidate.mapArray", "Protovalidate.getSome", "Protovalidate.subtypeOption", "Protovalidate.subtypeRequired", "Array.map_map", "Array.getElem?_map", "Array.getElem?_attach", "Array.getElem_attach", "Function.comp_def")
+		lemmas = append(lemmas, "Protovalidate.mapOption", "Protovalidate.mapArray", schemaNS+".getSome_value", "Protovalidate.subtypeOption", schemaNS+".subtypeRequired_value", "Array.map_map", "Array.getElem?_map", "Array.getElem?_attach", "Array.getElem_attach", "Function.comp_def")
+		// Simplify quantified projections before general simp expands
+		// membership in a mapped array into existential equalities.
+		w.WriteString("  all_goals try simp only [Array.forall_mem_map, Protovalidate.mapArray, Array.mem_attach, Subtype.forall, forall_const]\n")
 		for pass := 0; pass < 2; pass++ {
 			fmt.Fprintf(w, "  all_goals try simp_all [%s]\n", strings.Join(lemmas, ", "))
 			for number := range groups {
 				fmt.Fprintf(w, "  all_goals try simp only [%s.mapRequired_selected (selected := group%d)]\n", schemaNS, number)
 			}
 		}
-		fmt.Fprintf(w, "  all_goals simp_all [Protovalidate.mapRequired, %s]\n\n", strings.Join(lemmas, ", "))
+		fmt.Fprintf(w, "  all_goals simp_all [Protovalidate.mapRequired, Protovalidate.getSome, Protovalidate.subtypeRequired, %s]\n\n", strings.Join(lemmas, ", "))
 	}
 	return emitted, nil
 }
@@ -1489,7 +1556,7 @@ func (fg *fileGen) emitSchemaNativePreservation(w *strings.Builder, message *pro
 	}
 	for _, field := range fields {
 		if field.nested != nil && field.shape == shapeList && field.constrained() {
-			statement, err := fg.renderProps(field, baseVar+"."+field.leanName)
+			statement, err := fg.renderProps(field, baseVar+"."+field.baseName())
 			if err != nil {
 				return err
 			}
@@ -1508,20 +1575,15 @@ func (fg *fileGen) emitSchemaNativePreservation(w *strings.Builder, message *pro
 	}
 	statements = append(statements, "True")
 	fmt.Fprintf(w, "@[expose] meta def %s.schemaPred (%s : %s) : Prop :=\n  %s\n\n", qualified, baseVar, baseQualified(message.Desc.FullName()), strings.Join(statements, " ∧ "))
-	requirements, err := fg.schemaMessageRequirements(message)
+	schema, err := fg.schemaProof(message)
 	if err != nil {
 		return err
 	}
-	var assumptions string
-	for _, requirement := range requirements {
-		if !strings.Contains(assumptions, "["+requirement+"]") && !strings.Contains(assumptions, "[_root_."+requirement+"]") {
-			assumptions += " [" + requirement + "]"
-		}
-	}
+	assumptions := schema.instances()
 	fmt.Fprintf(w, "theorem %s.schema_native_preserves (native : %s.Primitives.Native)%s (%s : %s) :\n    %s.ValidPred %s ↔ %s.schemaPred %s := by\n  classical\n", qualified, sourceNS, assumptions, baseVar, baseQualified(message.Desc.FullName()), qualified, baseVar, qualified, baseVar)
 	unfold := []string{"Protovalidate.mapOption", "Protovalidate.mapRequired", "Protovalidate.getSome", "Protovalidate.subtypeOption", "Protovalidate.subtypeRequired"}
 	for index, oneof := range oneofs {
-		fmt.Fprintf(w, "  all_goals cases case%d : %s.%s\n  all_goals try (case' some selected => have typed : %s := selected; clear typed; cases selected)\n", index, baseVar, oneof.leanName, oneof.baseSum)
+		fmt.Fprintf(w, "  all_goals cases case%d : %s.%s\n  all_goals try (case' some selected => have typed : %s := selected; clear typed; cases selected)\n", index, baseVar, oneof.baseName(), oneof.baseSum)
 		unfold = append(unfold, fmt.Sprintf("case%d", index))
 		home := oneof.baseSum
 		if oneof.constrained {
@@ -1571,7 +1633,7 @@ func (fg *fileGen) emitSchemaNativePreservation(w *strings.Builder, message *pro
 				mode = "mpr"
 			}
 			if field := arrayFields[name]; field != nil {
-				proof = fmt.Sprintf("(%s.schemaField%d_local_preserves native %s.%s %s).%s %s", qualified, field.f.Desc.Number(), baseVar, field.leanName, refs[field.elemsConj], mode, proof)
+				proof = fmt.Sprintf("(%s.schemaField%d_local_preserves native %s.%s %s).%s %s", qualified, field.f.Desc.Number(), baseVar, field.baseName(), refs[field.elemsConj], mode, proof)
 			} else if index, ok := propIndex[name]; ok {
 				if locals[index] {
 					var args []string
@@ -1619,26 +1681,22 @@ func (fg *fileGen) emitScalarSchemaPreservation(w *strings.Builder, message *pro
 	if !fg.schemaScalarProofMessage(message) {
 		return fmt.Errorf("message %s is outside the certified schema fragment", message.Desc.FullName())
 	}
-	messageCertificates, err := schemaMessageCELCertificates(message)
+	messageCertificates, err := fg.schemaMessageCELCertificates(message)
 	if err != nil {
 		return err
 	}
-	requirements, err := fg.schemaMessageRequirements(message)
+	schema, err := fg.schemaProof(message)
 	if err != nil {
 		return err
 	}
 	qualified := validQualified(message)
 	base := baseQualified(message.Desc.FullName())
 	assumptions, arguments := "", ""
-	if schemaMessageRecognizers(message) {
+	if schema.Recognizers {
 		assumptions = " (recognized : " + sourceNS + ".Primitives.Recognizers native)"
 		arguments = " recognized"
 	}
-	for _, requirement := range requirements {
-		if !strings.Contains(assumptions, "["+requirement+"]") && !strings.Contains(assumptions, "[_root_."+requirement+"]") {
-			assumptions += " [" + requirement + "]"
-		}
-	}
+	assumptions += schema.instances()
 	fmt.Fprintf(w, "theorem %s.schema_preserves (native : %s.Primitives.Native)%s (b : %s) :\n", qualified, sourceNS, assumptions, base)
 	fmt.Fprintf(w, "    %s.ValidPred b ↔ %s.schemaRules.Accepts native (%s.schemaValue b) := by\n", qualified, qualified, qualified)
 	w.WriteString("  classical\n")
@@ -1648,11 +1706,15 @@ func (fg *fileGen) emitScalarSchemaPreservation(w *strings.Builder, message *pro
 		opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
 		rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
 		args := ""
-		if schemaRecognizerRules(rules) || (schemaNestedIncluded(field, rules) && schemaMessageRecognizers(fieldMessage(field))) {
+		nested, err := fg.nestedSchemaProof(field, rules)
+		if err != nil {
+			return err
+		}
+		if schemaRecognizerRules(rules) || nested.Recognizers {
 			args = " recognized"
 		}
 		proof := fmt.Sprintf("field%d", field.Desc.Number())
-		value := " b." + celtolean.LeanIdent(string(field.Desc.Name()))
+		value := " b." + celtolean.ProtoFieldIdent(string(field.Desc.Name()))
 		if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
 			value = ""
 		}
@@ -1664,7 +1726,7 @@ func (fg *fileGen) emitScalarSchemaPreservation(w *strings.Builder, message *pro
 	unfold := append([]string{qualified + ".schemaRules", qualified + ".schemaValue", schemaNS + ".MessageRules.Accepts", schemaNS + ".Rules.Accepts", sourceNS + ".Value.field?", schemaNS + ".Field.inMessageOneof", "List.find?", "Option.map", "Option.any", "List.pairwise_cons"}, descriptors...)
 	fmt.Fprintf(w, "  simp only [%s.schemaRules, %s.schemaValue, %s.MessageRules.Accepts, %s.Rules.accepts_message_object, %s.Rules.accepts_and, %s.Rules.accepts_field, %s.Rules.accepts_pass, %s.Rules.accepts_oneof_iff]\n", qualified, qualified, schemaNS, schemaNS, schemaNS, schemaNS, schemaNS, schemaNS)
 	for index, oneof := range oneofs {
-		fmt.Fprintf(w, "  all_goals cases case%d : b.%s\n  all_goals try (case' some selected => have typed : %s := selected; clear typed; cases selected)\n", index, oneof.leanName, oneof.baseSum)
+		fmt.Fprintf(w, "  all_goals cases case%d : b.%s\n  all_goals try (case' some selected => have typed : %s := selected; clear typed; cases selected)\n", index, oneof.baseName(), oneof.baseSum)
 		unfold = append(unfold, fmt.Sprintf("case%d", index))
 		if oneof.constrained {
 			unfold = append(unfold, oneof.sumLocal+".ValidPred")
@@ -1730,8 +1792,10 @@ func (fg *fileGen) emitScalarSchemaPreservation(w *strings.Builder, message *pro
 // emitSchemaObservations retains raw field descriptors, defaults, and the
 // exact native base-field observations. Absent message values remain finite
 // defaultObject sentinels; no recursive default is eagerly unfolded.
-func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.File) error {
+func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.File, baseOnly map[string]bool) error {
+	fg.importedObservations = fg.importedObservationPrefix(file.Desc.Path())
 	observations := &strings.Builder{}
+	enums := append([]*protogen.Enum{}, file.Enums...)
 	var messages []*protogen.Message
 	seen := map[protoreflect.FullName]bool{}
 	var visit func(*protogen.Message)
@@ -1740,11 +1804,36 @@ func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.Fil
 			return
 		}
 		seen[message.Desc.FullName()] = true
+		path := message.Desc.ParentFile().Path()
+		if path == file.Desc.Path() {
+			enums = append(enums, message.Enums...)
+		}
+		// Imported validators export their own instances, but their base-only
+		// instances are local. Follow every edge before deciding what to emit.
 		for _, field := range message.Fields {
-			child := fieldMessage(field)
-			if child != nil && child.Desc.ParentFile().Path() == file.Desc.Path() {
-				visit(child)
+			if field.Desc.IsMap() {
+				field = field.Message.Fields[1]
 			}
+			if field.Enum != nil {
+				enumPath := field.Enum.Desc.ParentFile().Path()
+				if !fg.covered[enumPath] {
+					enums = append(enums, field.Enum)
+				} else if enumPath != file.Desc.Path() {
+					fg.imports[enumPath] = true
+				}
+			}
+			child := field.Message
+			if child == nil || child.Desc.FullName() == "google.protobuf.Timestamp" || child.Desc.FullName() == "google.protobuf.Duration" {
+				continue
+			}
+			visit(child)
+		}
+		if path != file.Desc.Path() && fg.covered[path] {
+			fg.imports[path] = true
+			return
+		}
+		if !fg.covered[path] {
+			baseOnly[path] = true
 		}
 		messages = append(messages, message)
 	}
@@ -1755,18 +1844,36 @@ func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.Fil
 		observations.WriteString("mutual\n")
 	}
 	for _, message := range messages {
-		qualified := validQualified(message)
-		for _, field := range message.Fields {
-			fmt.Fprintf(w, "@[expose] meta def %s.schemaField%d : %s.Field := %s\n",
-				qualified, field.Desc.Number(), schemaNS, schemaField(field))
-			opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
-			rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
-			standard, err := schemaStandard(field, rules)
-			if err != nil {
-				return fmt.Errorf("field %s: %w", field.Desc.FullName(), err)
+		qualified := fg.observationName(message)
+		if fg.covered[message.Desc.ParentFile().Path()] {
+			for _, field := range message.Fields {
+				// A local observation supplies access to a base type. It cannot
+				// discharge a child's own validation requirements.
+				set := fg.msgs[message.Desc.FullName()].fieldRules[string(field.Desc.Name())]
+				if child := fieldMessage(field); child != nil && !fg.covered[child.Desc.ParentFile().Path()] && !set.ignoreAlways && !set.ignoreNested {
+					required, err := messagesRequiringValidation(child)
+					if err != nil {
+						return err
+					}
+					if required[child.Desc.FullName()] != nil {
+						return fmt.Errorf("field %s requires validation of %s; add %s to valid_deps", field.Desc.FullName(), child.Desc.FullName(), child.Desc.ParentFile().Path())
+					}
+				}
+				fmt.Fprintf(w, "@[expose] meta def %s.schemaField%d : %s.Field := %s\n",
+					qualified, field.Desc.Number(), schemaNS, schemaField(field))
+				opts, _ := field.Desc.Options().(*descriptorpb.FieldOptions)
+				rules, _ := proto.GetExtension(opts, validatepb.E_Field).(*validatepb.FieldRules)
+				standard := "none"
+				if rules.GetIgnore() != validatepb.Ignore_IGNORE_ALWAYS {
+					var err error
+					standard, err = schemaStandard(field, rules)
+					if err != nil {
+						return fmt.Errorf("field %s: %w", field.Desc.FullName(), err)
+					}
+				}
+				fmt.Fprintf(w, "@[expose] meta def %s.schemaStandard%d : Option %s.Standard := %s\n",
+					qualified, field.Desc.Number(), schemaNS, standard)
 			}
-			fmt.Fprintf(w, "@[expose] meta def %s.schemaStandard%d : Option %s.Standard := %s\n",
-				qualified, field.Desc.Number(), schemaNS, standard)
 		}
 		fmt.Fprintf(w, "@[expose] meta def %s.schemaDefaultField : String → Option (Bool × %s.Value)\n", qualified, sourceNS)
 		for _, field := range message.Fields {
@@ -1786,26 +1893,27 @@ func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.Fil
 		fmt.Fprintf(observations, "  .object %s [\n", schemaString(string(message.Desc.FullName())))
 		for index, field := range message.Fields {
 			name := string(field.Desc.Name())
-			access := "value." + celtolean.LeanIdent(name)
+			ident := celtolean.ProtoFieldIdent(name)
+			access := "value." + ident
 			present := descriptorHasText(field.Desc, access)
 			contents := ""
 			if group := field.Desc.ContainingOneof(); group != nil && !group.IsSynthetic() {
 				access = "value." + celtolean.LeanIdent(string(group.Name()))
-				present = access + ".any (· matches ." + celtolean.LeanIdent(name) + " _)"
+				present = access + ".any (· matches ." + ident + " _)"
 				matchAccess := access
 				if schemaRecursiveField(field) {
 					matchAccess = "h_" + name + " : " + access
 				}
-				contents = "(match " + matchAccess + " with | some (." + celtolean.LeanIdent(name) + " item) => " + schemaScalar(field, "item") + " | _ => " + schemaDefault(field.Desc) + ")"
+				contents = "(match " + matchAccess + " with | some (." + ident + " item) => " + fg.schemaScalar(field, "item") + " | _ => " + schemaDefault(field.Desc) + ")"
 			} else if field.Desc.HasPresence() {
 				present = access + ".isSome"
 				matchAccess := access
 				if schemaRecursiveField(field) {
 					matchAccess = "h_" + name + " : " + access
 				}
-				contents = "(match " + matchAccess + " with | some item => " + schemaScalar(field, "item") + " | none => " + schemaDefault(field.Desc) + ")"
+				contents = "(match " + matchAccess + " with | some item => " + fg.schemaScalar(field, "item") + " | none => " + schemaDefault(field.Desc) + ")"
 			} else {
-				contents = schemaContents(field, access)
+				contents = fg.schemaContents(field, access)
 			}
 			comma := ","
 			if index == len(message.Fields)-1 {
@@ -1818,7 +1926,7 @@ func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.Fil
 			observations.WriteString("termination_by sizeOf value\ndecreasing_by\n  all_goals\n    try have member := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp item.property)\n    try have member := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp entry.property)\n    try have pairBound : sizeOf entry.val.2 < sizeOf entry.val := by cases entry.val; simp; omega\n")
 			for _, field := range message.Fields {
 				if field.Desc.IsMap() && schemaRecursiveField(field) {
-					access := "value." + celtolean.LeanIdent(string(field.Desc.Name()))
+					access := "value." + celtolean.ProtoFieldIdent(string(field.Desc.Name()))
 					fmt.Fprintf(observations, "    have mapSize%d : sizeOf %s = 1 + sizeOf %s.entries := by cases %s; simp\n", field.Desc.Number(), access, access, access)
 				}
 			}
@@ -1830,29 +1938,36 @@ func (fg *fileGen) emitSchemaObservations(w *strings.Builder, file *protogen.Fil
 		observations.WriteString("end\n\n")
 	}
 	w.WriteString(observations.String())
-	var enums []*protogen.Enum
-	enums = append(enums, file.Enums...)
-	for _, message := range messages {
-		enums = append(enums, message.Enums...)
-	}
+	// Reflect instances for imported base types are local. A different
+	// consumer may use the same types with its own validation dependencies.
 	for _, enum := range enums {
-		local := string(enum.Desc.FullName())
-		if pkg := string(file.Desc.Package()); pkg != "" {
-			local = strings.TrimPrefix(local, pkg+".")
+		if seen[enum.Desc.FullName()] {
+			continue
 		}
-		instance := "_root_." + validNamespace(file.Desc.Package()) + "." + qualifyParts(local) + ".schemaReflect"
-		fmt.Fprintf(w, "meta instance %s : %s.Reflect %s := ⟨fun value => .signed value.toInt32.toInt⟩\n\n", instance, sourceNS, baseQualified(enum.Desc.FullName()))
+		seen[enum.Desc.FullName()] = true
+		decl, name := "meta local instance", fg.importedObservations+qualifyParts(string(enum.Desc.FullName()))
+		if enum.Desc.ParentFile().Path() == file.Desc.Path() {
+			local := strings.TrimPrefix(string(enum.Desc.FullName()), string(file.Desc.Package())+".")
+			decl, name = "meta instance", "_root_."+validNamespace(file.Desc.Package())+"."+qualifyParts(local)
+		}
+		fmt.Fprintf(w, "%s %s.schemaReflect : %s.Reflect %s := ⟨fun value => .signed value.toInt32.toInt⟩\n\n", decl, name, sourceNS, baseQualified(enum.Desc.FullName()))
 	}
 	for _, message := range messages {
-		fmt.Fprintf(w, "meta instance %s.schemaReflect : %s.Reflect %s := ⟨%s.schemaValue⟩\n\n",
-			validQualified(message), sourceNS, baseQualified(message.Desc.FullName()), validQualified(message))
+		decl := "meta instance"
+		if !fg.covered[message.Desc.ParentFile().Path()] {
+			decl = "meta local instance"
+		}
+		fmt.Fprintf(w, "%s %s.schemaReflect : %s.Reflect %s := ⟨%s.schemaValue⟩\n\n",
+			decl, fg.observationName(message), sourceNS, baseQualified(message.Desc.FullName()), fg.observationName(message))
 	}
 	for _, message := range messages {
-		emitSchemaSelectors(w, message)
+		fg.emitSchemaSelectors(w, message)
 	}
 	for _, message := range messages {
-		if err := fg.emitSchemaRules(w, message); err != nil {
-			return err
+		if fg.covered[message.Desc.ParentFile().Path()] {
+			if err := fg.emitSchemaRules(w, message); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

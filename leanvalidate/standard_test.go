@@ -1,6 +1,7 @@
 package leanvalidate
 
 import (
+	"encoding/json"
 	"flag"
 	"math"
 	"strings"
@@ -97,7 +98,7 @@ func TestTimeRangeOrientation(t *testing.T) {
 			{1, 0, "t", "gt_lt", "value > t ∧ value < t"},
 			{1, -1, "s", "gt_lt_exclusive", "value < s ∨ value > t"},
 		} {
-			rules := lowerTimeCmp(prefix, false, "", tc.kind, tc.upper, tc.kind, "t", tc.cmp)
+			rules := lowerOrdered(prefix, false, timeBound(""), tc.kind, timeBound(tc.upper), tc.kind, timeBound("t"), tc.cmp)
 			got, _, err := rules[0].direct(nil, "value")
 			if err != nil || got != tc.want || rules[0].id != prefix+"."+tc.id {
 				t.Errorf("%s.%s: got %s, %s, %v", prefix, tc.id, rules[0].id, got, err)
@@ -349,7 +350,8 @@ func TestComputedRowFieldWidth(t *testing.T) {
 			if value, _, err := program.Eval(map[string]any{"this": input}); err != nil || value != types.False {
 				t.Fatalf("zero count compared with %s: %v, %v", tc.literal, value, err)
 			}
-			certs, err := schemaMessageCELCertificates(message)
+			fg := &fileGen{covered: map[string]bool{message.Desc.ParentFile().Path(): true}}
+			certs, err := fg.schemaMessageCELCertificates(message)
 			if err != nil || len(certs) != 1 || !strings.Contains(certs[0].Predicate, tc.projection) || !strings.Contains(certs[0].Proof, tc.projection) {
 				t.Fatalf("expected descriptor projection %s in predicate and proof, got %v, %v", tc.projection, certs, err)
 			}
@@ -469,6 +471,342 @@ func TestCELConditionalMessageNullComparison(t *testing.T) {
 					t.Errorf("%s for user %d, child present %t: got %v, %v, want %v", test.expression, id, present, got, err, want)
 				}
 			}
+		}
+	}
+}
+
+func TestOptionalProjections(t *testing.T) {
+	input := authzTestRequest(t, nil, false, false).Request
+	parent, child := input.ProtoFile[1].MessageType[0], input.ProtoFile[1].MessageType[1]
+	child.OneofDecl = append(child.OneofDecl, &descriptorpb.OneofDescriptorProto{Name: proto.String("_name")})
+	child.Field = append(child.Field, &descriptorpb.FieldDescriptorProto{
+		Name: proto.String("name"), Number: proto.Int32(3), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+		Proto3Optional: proto.Bool(true), OneofIndex: proto.Int32(2),
+	})
+	parent.Field[1].Label = descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()
+	expr := "this.name.startsWith('a') && this.optional_a == this.optional_b && !has(this.optional_a) && has(this.optional_b)"
+	parent.Field[1].Options = &descriptorpb.FieldOptions{}
+	proto.SetExtension(parent.Field[1].Options, validatepb.E_Field, validatepb.FieldRules_builder{CelExpression: []string{expr}}.Build())
+	gen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := dynamicpb.NewMessage(gen.Files[1].Messages[1].Desc)
+	msg.Set(msg.Descriptor().Fields().ByName("name"), protoreflect.ValueOfString("alice"))
+	msg.Set(msg.Descriptor().Fields().ByName("optional_b"), protoreflect.ValueOfUint64(0))
+	env, err := cel.NewEnv(cel.Types(msg), cel.Variable("this", cel.ObjectType(string(msg.Descriptor().FullName()))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, issues := env.Compile(expr)
+	if issues.Err() != nil {
+		t.Fatal(issues.Err())
+	}
+	program, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := program.Eval(map[string]any{"this": msg}); err != nil || got != types.True {
+		t.Fatalf("CEL-Go: got %v, %v", got, err)
+	}
+	if err := Generate(gen, Config{Prefix: "Valid", BasePrefix: "Base"}); err != nil {
+		t.Fatal(err)
+	}
+	got := gen.Response().File[0].GetContent()
+	for _, want := range []string{`.name.getD "").startsWith "a"`, ".optional_a.getD 0", ".optional_b.getD 0", ".optional_a.isSome", ".optional_b.isSome", "schemaCel2_0_preserves"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("projection missing %q", want)
+		}
+	}
+}
+
+func TestIndexedOptionalMessagePresence(t *testing.T) {
+	const expr = "has(this.profiles[0].home.city)"
+	input := authzTestRequest(t, nil, false, false).Request
+	messages := input.ProtoFile[1].MessageType
+	directory, profile, location := messages[0], messages[1], messages[2]
+	directory.Field[1].Name = proto.String("profiles")
+	directory.Options = &descriptorpb.MessageOptions{}
+	proto.SetExtension(directory.Options, validatepb.E_Message, validatepb.MessageRules_builder{
+		CelExpression: []string{expr},
+	}.Build())
+	profile.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("_home")}}
+	profile.Field = []*descriptorpb.FieldDescriptorProto{{
+		Name: proto.String("home"), Number: proto.Int32(1), Type: descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+		TypeName: proto.String(".example.v1.Response"), Proto3Optional: proto.Bool(true), OneofIndex: proto.Int32(0),
+	}}
+	location.OneofDecl = []*descriptorpb.OneofDescriptorProto{{Name: proto.String("_city")}}
+	location.Field = []*descriptorpb.FieldDescriptorProto{{
+		Name: proto.String("city"), Number: proto.Int32(1), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+		Proto3Optional: proto.Bool(true), OneofIndex: proto.Int32(0),
+	}}
+	gen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := gen.Files[1].Messages[0]
+	fg := &fileGen{covered: map[string]bool{message.Desc.ParentFile().Path(): true}}
+	certs, err := fg.schemaMessageCELCertificates(message)
+	if err != nil || len(certs) != 1 {
+		t.Fatalf("expected an indexed presence certificate, got %d, %v", len(certs), err)
+	}
+	for _, text := range []string{certs[0].Predicate, certs[0].Proof} {
+		if !strings.Contains(text, ".home with | none => false | some parent => parent.city.isSome") ||
+			strings.Contains(text, ".home.getD") {
+			t.Errorf("indexed presence must test the optional ancestor explicitly: %s", text)
+		}
+	}
+}
+
+func TestIgnoredProofRequirements(t *testing.T) {
+	input := authzTestRequest(t, nil, false, false).Request
+	parent := input.ProtoFile[1].MessageType[0]
+	parent.Field[0].Options = &descriptorpb.FieldOptions{}
+	proto.SetExtension(parent.Field[0].Options, validatepb.E_Field, validatepb.FieldRules_builder{
+		Uint64: validatepb.UInt64Rules_builder{Gt: proto.Uint64(0)}.Build(),
+	}.Build())
+	ignore := validatepb.Ignore_IGNORE_ALWAYS
+	for i, rules := range []validatepb.FieldRules_builder{
+		{String: validatepb.StringRules_builder{Email: proto.Bool(true)}.Build()},
+		{String: validatepb.StringRules_builder{Pattern: proto.String("ignored")}.Build()},
+		{String: validatepb.StringRules_builder{WellKnownRegex: validatepb.KnownRegex_KNOWN_REGEX_HTTP_HEADER_VALUE.Enum()}.Build()},
+		{Float: validatepb.FloatRules_builder{Gt: proto.Float32(0), Lt: proto.Float32(1)}.Build()},
+	} {
+		rules.Ignore = &ignore
+		kind := descriptorpb.FieldDescriptorProto_TYPE_STRING
+		if rules.Float != nil {
+			kind = descriptorpb.FieldDescriptorProto_TYPE_FLOAT
+		}
+		options := &descriptorpb.FieldOptions{}
+		proto.SetExtension(options, validatepb.E_Field, rules.Build())
+		parent.Field = append(parent.Field, &descriptorpb.FieldDescriptorProto{
+			Name: proto.String([]string{"mail", "word", "header", "rating"}[i]), Number: proto.Int32(int32(i + 4)), Type: kind.Enum(), Options: options,
+		})
+	}
+	gen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(gen, Config{Prefix: "Valid", BasePrefix: "Base"}); err != nil {
+		t.Fatal(err)
+	}
+	code := gen.Response().File[0].GetContent()
+	if !strings.Contains(code, "Request.schema_preserves") {
+		t.Fatal("active uint64 rule lost")
+	}
+	for _, unwanted := range []string{"recognized", ".Compiler.Floating", "have boundOrder", "have pattern", "#guard Cel.Regex"} {
+		if strings.Contains(code, unwanted) {
+			t.Errorf("ignored proof leaked %q", unwanted)
+		}
+	}
+}
+
+func TestMissingImportedValidation(t *testing.T) {
+	input := localInputWithExternalConstrainedChildRequest(t).Request
+	input.ProtoFile[2].Service = nil
+	gen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleBase"})
+	if err == nil || !strings.Contains(err.Error(), "valid_deps") || !strings.Contains(err.Error(), "external/child.proto") {
+		t.Fatalf("constrained import requires validation, got %v", err)
+	}
+}
+
+func TestImportedBaseObservations(t *testing.T) {
+	input := localInputWithExternalConstrainedChildRequest(t).Request
+	input.ProtoFile[2].Service = nil
+	input.ProtoFile[1].MessageType[0].Field[0].Options = nil
+	gen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleBase"}); err != nil {
+		t.Fatal(err)
+	}
+	got := gen.Response().File[0].GetContent()
+	if strings.Contains(got, "external.v1.Valid.Child") ||
+		!strings.Contains(got, "meta def _root_.ExampleValid.nested_service.Imported.external.v1.Child.schemaValue") ||
+		!strings.Contains(got, "RootRequest.schema_preserves") {
+		t.Fatal("base-only import must have its own observation and no dependency on an external Valid module")
+	}
+}
+
+func TestImportedValidatorUsesItsOwnBaseObservations(t *testing.T) {
+	input := localInputWithExternalConstrainedChildRequest(t).Request
+	principal, child, root := input.ProtoFile[0], input.ProtoFile[1], input.ProtoFile[2]
+	root.Service = nil
+	child.Dependency = []string{principal.GetName()}
+	options := &descriptorpb.FieldOptions{}
+	proto.SetExtension(options, validatepb.E_Field, validatepb.FieldRules_builder{
+		CelExpression: []string{"this.id > 0u"},
+	}.Build())
+	child.MessageType[0].Field = append(child.MessageType[0].Field, &descriptorpb.FieldDescriptorProto{
+		Name: proto.String("owner"), Number: proto.Int32(2), Type: descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+		TypeName: proto.String(".pb64.authz.v1.Principal"), Options: options,
+	})
+	input.FileToGenerate = []string{child.GetName()}
+	depGen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(depGen, Config{Prefix: "ExternalValid", BasePrefix: "ExternalBase", EmitMetadata: true}); err != nil {
+		t.Fatal(err)
+	}
+	var modules map[string]DepModule
+	outputs := depGen.Response().File
+	if len(outputs) != 2 || outputs[1].GetName() != "schema.json" {
+		t.Fatal("missing schema metadata")
+	}
+	if err := json.Unmarshal([]byte(outputs[1].GetContent()), &modules); err != nil {
+		t.Fatal(err)
+	}
+	root.MessageType[0].Options = &descriptorpb.MessageOptions{}
+	proto.SetExtension(root.MessageType[0].Options, validatepb.E_Message, validatepb.MessageRules_builder{
+		CelExpression: []string{"this.child.owner.id != 42u"},
+	}.Build())
+	input.FileToGenerate = []string{root.GetName()}
+	for _, covered := range []bool{false, true} {
+		if covered {
+			modules[principal.GetName()] = DepModule{Base: "PrincipalBase", Valid: "PrincipalValid"}
+		}
+		gen, err := (protogen.Options{}).New(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleBase", DepModules: modules}); err != nil {
+			t.Fatal(err)
+		}
+		code := gen.Response().File[0].GetContent()
+		const local = "meta local instance _root_.ExampleValid.nested_service.Imported.pb64.authz.v1.Principal.schemaReflect"
+		if strings.Contains(code, local) == covered {
+			t.Fatalf("principal covered=%v: expected a local Reflect instance only for a base-only import", covered)
+		}
+		const defaults = ".Imported.pb64.authz.v1.Principal.SchemaDefaults native]"
+		if !strings.Contains(code, "[_root_.ExternalValid.child"+defaults) ||
+			!strings.Contains(code, "_root_.ExternalValid.child.Imported.pb64.authz.v1.Principal.schemaSelect1") ||
+			strings.Contains(code, "[_root_.ExampleValid.nested_service"+defaults) ||
+			strings.Contains(code, "[_root_.pb64.authz.v1.Valid.Principal.SchemaDefaults native]") {
+			t.Fatalf("principal covered=%v: the child's proof requires only its own observation", covered)
+		}
+	}
+}
+
+func TestTransitiveObservationImports(t *testing.T) {
+	input := localInputWithExternalConstrainedChildRequest(t).Request
+	principal, child, root := input.ProtoFile[0], input.ProtoFile[1], input.ProtoFile[2]
+	root.Service, root.Dependency = nil, []string{child.GetName()}
+	child.Dependency = []string{principal.GetName()}
+	child.MessageType[0].Field = []*descriptorpb.FieldDescriptorProto{{
+		Name: proto.String("owner"), Number: proto.Int32(1), Type: descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(),
+		TypeName: proto.String(".pb64.authz.v1.Principal"),
+	}}
+	gen, err := (protogen.Options{}).New(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Prefix: "ExampleValid", BasePrefix: "ExampleBase", DepModules: map[string]DepModule{
+		principal.GetName(): {Base: "PrincipalBase", Valid: "PrincipalValid"},
+	}}
+	if err := Generate(gen, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := gen.Response().File[0].GetContent()
+	if !strings.Contains(got, "pb64.authz.v1.Valid.Principal.schemaValue") ||
+		strings.Count(got, "public import PrincipalValid.principal\n") != 1 {
+		t.Fatal("the base-only child observation must import the owner's validator once")
+	}
+}
+
+func TestImplicitFloatPresence(t *testing.T) {
+	for _, kind := range []descriptorpb.FieldDescriptorProto_Type{
+		descriptorpb.FieldDescriptorProto_TYPE_FLOAT, descriptorpb.FieldDescriptorProto_TYPE_DOUBLE,
+	} {
+		request := authzTestRequest(t, nil, false, false).Request
+		msg := request.ProtoFile[1].MessageType[0]
+		msg.Field, msg.NestedType = msg.Field[:1], nil
+		msg.Field[0].Name, msg.Field[0].Type = proto.String("reading"), kind.Enum()
+		const expr = "has(this.reading)"
+		msg.Options = &descriptorpb.MessageOptions{}
+		proto.SetExtension(msg.Options, validatepb.E_Message, validatepb.MessageRules_builder{
+			CelExpression: []string{expr},
+		}.Build())
+		gen, err := (protogen.Options{}).New(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := gen.Files[1].Messages[0]
+		input := dynamicpb.NewMessage(message.Desc)
+		env, err := cel.NewEnv(cel.Types(input), cel.Variable("this", cel.ObjectType(string(message.Desc.FullName()))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked, issues := env.Compile(expr)
+		if issues.Err() != nil {
+			t.Fatal(issues.Err())
+		}
+		program, err := env.Program(checked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		field := message.Fields[0].Desc
+		for _, number := range []float64{0, math.Copysign(0, -1), 1, math.NaN()} {
+			value := protoreflect.ValueOfFloat64(number)
+			if kind == descriptorpb.FieldDescriptorProto_TYPE_FLOAT {
+				value = protoreflect.ValueOfFloat32(float32(number))
+			}
+			input.Set(field, value)
+			want := math.Float64bits(number) != 0
+			got, _, err := program.Eval(map[string]any{"this": input})
+			if err != nil || input.Has(field) != want || got != types.Bool(want) {
+				t.Fatalf("%v %v: reflection=%v CEL=%v error=%v, want %v", kind, number, input.Has(field), got, err, want)
+			}
+		}
+		if err := Generate(gen, Config{Prefix: "ExampleValid", BasePrefix: "ExampleBase"}); err != nil {
+			t.Fatal(err)
+		}
+		code := gen.Response().File[0].GetContent()
+		for _, expected := range []string{`("reading", (value.reading.toBits != 0),`, "(reading.toBits != 0)"} {
+			if !strings.Contains(code, expected) {
+				t.Errorf("%v: missing %s", kind, expected)
+			}
+		}
+	}
+}
+
+func TestDescriptorFloatBits(t *testing.T) {
+	for _, bits := range []uint64{0x7ff0000000000000, 0xfff0000000000000, 0xfff8000000000042} {
+		value := math.Float64frombits(bits)
+		rules := validatepb.FieldRules_builder{Double: validatepb.DoubleRules_builder{Gt: &value}.Build()}.Build()
+		lowered, err := lowerStandard(nil, rules)
+		if err != nil || len(lowered) != 1 {
+			t.Fatalf("lower double.gt: %v, %v", lowered, err)
+		}
+		if strings.Contains(lowered[0].message, "Float.ofBits") {
+			t.Fatalf("Lean term in violation: %s", lowered[0].message)
+		}
+		lean, _, err := (&fileGen{}).renderRule(lowered[0], "reading")
+		if err != nil || lean != "reading > (Float.ofBits "+rawDouble(protoreflect.ValueOfFloat64(value))+")" {
+			t.Fatalf("incorrect double.gt: %s, %v", lean, err)
+		}
+	}
+}
+
+func TestFormatEmptyIDs(t *testing.T) {
+	for _, tc := range []struct {
+		rules   validatepb.StringRules_builder
+		emptyID string
+	}{
+		{validatepb.StringRules_builder{Email: proto.Bool(true)}, "string.email_empty"},
+		{validatepb.StringRules_builder{Uri: proto.Bool(true)}, "string.uri_empty"},
+		{validatepb.StringRules_builder{UriRef: proto.Bool(true)}, ""},
+		{validatepb.StringRules_builder{Ipv6Prefix: proto.Bool(true)}, "string.ipv6_prefix_empty"},
+		{validatepb.StringRules_builder{Uuid: proto.Bool(true)}, "string.uuid_empty"},
+	} {
+		lowered, err := lowerString(tc.rules.Build())
+		if err != nil || len(lowered) != 1 || lowered[0].emptyID != tc.emptyID {
+			t.Errorf("want %q, got %v, %v", tc.emptyID, lowered, err)
 		}
 	}
 }

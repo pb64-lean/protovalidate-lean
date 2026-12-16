@@ -1,0 +1,12 @@
+syntax = "proto3";
+package common.v1;
+
+import "buf/validate/validate.proto";
+import "examples/common/location.proto";
+import "examples/common/waypoint.proto";
+
+// RouteValid imports both validators. Each uses its own Location observation.
+message Route {
+  Waypoint via = 1;
+  Location destination = 2 [(buf.validate.field).cel_expression = "this.city != ''"];
+}

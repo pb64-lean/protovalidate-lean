@@ -1,0 +1,161 @@
+syntax = "proto3";
+package catalog.v1;
+
+import "buf/validate/validate.proto";
+import "examples/common/location.proto";
+
+message Profile {
+  optional string name = 1;
+  optional int64 left = 2 [(buf.validate.field).required = true];
+  optional int64 right = 3;
+  oneof choice {
+    string alias = 4;
+    int64 code = 5;
+    common.v1.Location workplace = 6;
+  }
+  optional common.v1.Location home = 7;
+}
+
+message Directory {
+  Profile owner = 1 [(buf.validate.field).cel = {
+    id: "owner.name", expression: "this.name.startsWith('a')"
+  }];
+  repeated Profile profiles = 2 [(buf.validate.field).cel = {
+    id: "profiles.equal", expression: "this.all(p, has(p.left) && p.left == p.right)"
+  }];
+  option (buf.validate.message).cel = {
+    id: "profiles.alias", expression: "this.profiles.all(p, has(p.alias) ? p.alias.startsWith('a') : p.alias == '')"
+  };
+  option (buf.validate.message).cel = {
+    id: "profiles.presence", expression: "this.profiles.size() == 0 || (has(this.profiles[0].left) && has(this.profiles[0].right))"
+  };
+  option (buf.validate.message).cel = {
+    id: "profiles.first", expression: "this.profiles.size() == 0 || this.profiles[0].name != 'reserved'"
+  };
+  option (buf.validate.message).cel = {
+    id: "profiles.home", expression: "this.profiles.size() == 0 || !has(this.profiles[0].home.city)"
+  };
+  option (buf.validate.message).cel = {
+    id: "profiles.work", expression: "this.profiles.size() == 0 || this.profiles[0].workplace.city != 'blocked'"
+  };
+}
+
+// A missing index/key is an error. An absent parent after a successful
+// lookup supplies the zero enum, including through an inactive oneof.
+message IndexedDefaults {
+  repeated Profile profiles = 1;
+  map<string, Directory> directories = 2;
+  option (buf.validate.message).cel_expression = "this.profiles[0].home.kind == 0";
+  option (buf.validate.message).cel_expression = "this.directories['main'].owner.home.kind == 0";
+  option (buf.validate.message).cel_expression = "this.profiles.all(p, p.workplace.kind == 0)";
+}
+
+message DynamicHome {
+  repeated Profile profiles = 1;
+  option (buf.validate.message).cel = {
+    id: "home.city", expression: "has(dyn(this.profiles[0].home).city)"
+  };
+}
+
+// Buf required refines n to a nonzero value without adding a presence bit.
+message C {
+  int64 n = 1 [(buf.validate.field).required = true];
+}
+
+message P {
+  repeated C xs = 1 [
+    (buf.validate.field).cel_expression = "has(this[0].n)"
+  ];
+}
+
+message DataChild {
+  optional bytes data = 1;
+}
+
+message DataBatch {
+  repeated DataChild children = 1 [
+    (buf.validate.field).cel_expression = "this.all(default, default.data == b'')"
+  ];
+}
+
+message ActiveRules {
+  int64 count = 1 [(buf.validate.field).int64.gt = 0];
+  string email = 2 [(buf.validate.field).ignore = IGNORE_ALWAYS,
+                    (buf.validate.field).string.email = true];
+  string text = 3 [(buf.validate.field).ignore = IGNORE_ALWAYS,
+                   (buf.validate.field).string.pattern = "^ignored$"];
+  double rating = 4 [(buf.validate.field).ignore = IGNORE_ALWAYS,
+                     (buf.validate.field).double = { gt: 1, lt: 2 }];
+  repeated string labels = 5 [(buf.validate.field).repeated.items = {
+    ignore: IGNORE_ALWAYS, string: { pattern: "ignored" }
+  }];
+  string header = 6 [(buf.validate.field).ignore = IGNORE_ALWAYS,
+                     (buf.validate.field).string.well_known_regex = KNOWN_REGEX_HTTP_HEADER_VALUE];
+}
+
+message RuleNames {
+  string text = 1 [(buf.validate.field).string.const = "\b\001\177"];
+  string validate = 2 [(buf.validate.field).string.max_len = 8];
+  repeated int64 scores = 3 [(buf.validate.field).cel = {
+    id: "scores.positive", expression: "this.all(forall, forall > 0)"
+  }];
+  option (buf.validate.message).cel = {
+    id: "if", expression: "this.text != '/-'", message: "nested /- comment"
+  };
+  option (buf.validate.message).cel = {
+    id: "validate", expression: "this.text != '-/' && this.validate != 'reserved'"
+  };
+}
+
+message FormatChecks {
+  optional string email = 1 [(buf.validate.field).string.email = true];
+  optional string reference = 2 [(buf.validate.field).string.uri_ref = true];
+  repeated string recipients = 3 [(buf.validate.field).repeated.items.string.email = true];
+  map<string, string> addresses = 4 [(buf.validate.field).map = {
+    keys: { string: { email: true } }, values: { string: { email: true } }
+  }];
+}
+
+message Destination {
+  common.v1.Location location = 1 [(buf.validate.field).cel = {
+    id: "location.city", expression: "this.city != ''"
+  }];
+}
+
+message NumericLimits {
+  double reading = 1 [(buf.validate.field).double = { gt: -inf, lt: inf }];
+  float threshold = 2 [(buf.validate.field).float.lte = inf];
+  optional double unordered = 3 [(buf.validate.field).double.gt = nan];
+  optional double reversed = 4 [(buf.validate.field).double = { gt: inf, lte: -inf }];
+  optional double allowed = 5 [(buf.validate.field).double = { in: [inf, nan], not_in: [-inf] }];
+  optional float invalid_range = 6 [(buf.validate.field).float = { gt: nan, lt: 2 }];
+}
+
+message Measurements {
+  repeated NumericLimits limits = 1 [
+    (buf.validate.field).cel_expression = "has(this[0].threshold)"
+  ];
+}
+
+message Readings {
+  repeated NumericLimits limits = 1 [
+    (buf.validate.field).cel_expression = "has(this[0].reading)"
+  ];
+}
+
+// All protobuf helper names that are legal proto field identifiers.
+message ReservedFields {
+  string encode = 1 [(buf.validate.field).string.min_len = 1];
+  optional string decode = 2;
+  string toMessage = 3;
+  string fromMessage = 4;
+  repeated string builder = 5;
+  string merge = 6;
+  oneof choice {
+    string decoder_rep = 7;
+    string decoder_rep_packed = 8;
+  }
+  option (buf.validate.message).cel = {
+    id: "codecs.distinct", expression: "this.encode != this.decode"
+  };
+}

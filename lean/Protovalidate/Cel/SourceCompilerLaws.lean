@@ -2,6 +2,7 @@ module
 
 public import Protovalidate.Cel.SourceProof
 public import Protovalidate.Cel.SourcePrimitiveLaws
+import all Init.Data.Ord.String
 
 @[expose] public section
 
@@ -83,6 +84,42 @@ instance (native : Primitives.Native) [Reflect α] : Index native (Array α) Int
 instance (native : Primitives.Native) [Reflect α] : Index native (List α) Int64 α where
   run values position := values[position]?
   correct := list_index_represents native
+
+theorem dynamic_lookup [Reflect α] (values : List α) (position : Cel.Numeric.Value) :
+    RepresentsValue (Cel.Numeric.lookup? values position)
+      (toExcept (Cel.Numeric.lookup? (values.map reflect) position) .missingValue) := by
+  unfold Cel.Numeric.lookup?
+  cases Cel.Numeric.listIndex? position with
+  | none => exact RepresentsValue.error _
+  | some i =>
+    simp only [Option.bind_some, List.getElem?_map]
+    cases values[i]? with
+    | none => exact RepresentsValue.error _
+    | some value => exact RepresentsValue.some value
+
+theorem dynamic_array_lookup (values : Array α) (position : Cel.Numeric.Value) :
+    Cel.Numeric.lookup? values position = Cel.Numeric.lookup? values.toList position := by
+  simp only [Cel.Numeric.lookup?, Array.getElem?_toList]
+
+instance (native : Primitives.Native) [Reflect α] : Index native (List α) UInt64 α where
+  run values i := Cel.Numeric.lookup? values (Cel.Numeric.ofUInt64 i)
+  correct values i := dynamic_lookup values (Cel.Numeric.ofUInt64 i)
+
+instance (native : Primitives.Native) [Reflect α] : Index native (List α) Float α where
+  run values i := Cel.Numeric.lookup? values (Cel.Numeric.ofFloat i)
+  correct values i := dynamic_lookup values (Cel.Numeric.ofFloat i)
+
+instance (native : Primitives.Native) [Reflect α] : Index native (Array α) UInt64 α where
+  run values i := Cel.Numeric.lookup? values (Cel.Numeric.ofUInt64 i)
+  correct values i := by
+    rw [dynamic_array_lookup]
+    exact dynamic_lookup values.toList (Cel.Numeric.ofUInt64 i)
+
+instance (native : Primitives.Native) [Reflect α] : Index native (Array α) Float α where
+  run values i := Cel.Numeric.lookup? values (Cel.Numeric.ofFloat i)
+  correct values i := by
+    rw [dynamic_array_lookup]
+    exact dynamic_lookup values.toList (Cel.Numeric.ofFloat i)
 
 def index [Reflect α] [Reflect β] [Reflect γ] [Index native α β γ]
     (receiver : ValueCertificate native environment fuel receiverSource α)
@@ -327,6 +364,104 @@ instance (native : Primitives.Native) : Binary native .equal String String Bool 
   run a b := some (a == b)
   correct a b := by rw [Primitives.string_equal]; exact RepresentsValue.some _
 
+/-- A null literal is its own scalar, independent of the opposite operand. -/
+inductive NullValue where
+  | null
+
+instance : Reflect NullValue := ⟨fun _ => .null⟩
+
+def isNull : Value → Bool
+  | .null => true
+  | _ => false
+
+instance (native : Primitives.Native) [Reflect α] : Binary native .equal α NullValue Bool where
+  run a _ := some (isNull (reflect a))
+  correct a b := by
+    change RepresentsValue _ (Primitives.apply native .equal [reflect a, .null])
+    simp only [Primitives.apply, Primitives.equal, Primitives.depth]
+    cases reflect a <;> exact RepresentsValue.some _
+
+instance (native : Primitives.Native) [Reflect α] : Binary native .equal NullValue α Bool where
+  run _ b := some (isNull (reflect b))
+  correct a b := by
+    change RepresentsValue _ (Primitives.apply native .equal [.null, reflect b])
+    simp only [Primitives.apply, Primitives.equal, Primitives.depth, Nat.add_comm 1]
+    cases reflect b <;> exact RepresentsValue.some _
+
+/-- The ordinary order of a nonnumeric scalar agrees with CEL ordering. -/
+class ScalarOrder (α : Type) [Reflect α] [Ord α] [LT α] [LE α] : Prop where
+  ordered : ∀ a b : α, Primitives.ordered (reflect a) (reflect b) = .ok (compare a b)
+  lt : ∀ a b : α, compare a b = .lt ↔ a < b
+  not_lt : ∀ a b : α, ¬ a < b ↔ b ≤ a
+
+instance : ScalarOrder Bool where
+  ordered _ _ := rfl
+  lt := by decide
+  not_lt := by decide
+
+instance : ScalarOrder String where
+  ordered _ _ := rfl
+  lt a b := by exact compareOfLessAndEq_eq_lt (x := a) (y := b)
+  not_lt _ _ := String.not_lt
+
+instance : Std.OrientedOrd ByteArray where
+  eq_swap := Std.OrientedOrd.eq_swap (α := List UInt8)
+
+instance : ScalarOrder ByteArray where
+  ordered _ _ := rfl
+  lt _ _ := Iff.rfl
+  not_lt _ _ := Iff.rfl
+
+section
+variable (native : Primitives.Native) [Reflect α] [Ord α] [LT α] [LE α]
+  [Std.OrientedOrd α] [ScalarOrder α]
+
+private theorem scalar_gt (a b : α) : compare a b = .gt ↔ b < a := by
+  rw [Std.OrientedOrd.eq_swap, Ordering.swap_eq_gt, ScalarOrder.lt]
+
+variable [DecidableLT α] [DecidableLE α]
+
+instance : Binary native .less α α Bool where
+  run a b := some (decide (a < b))
+  correct a b := by
+    simp only [Primitives.apply, ScalarOrder.ordered, bind, Except.bind, pure, Except.pure]
+    have h : (compare a b == .lt) = decide (a < b) := by
+      apply Bool.eq_iff_iff.mpr
+      simp [ScalarOrder.lt]
+    rw [h]
+    exact RepresentsValue.some _
+
+instance : Binary native .lessEqual α α Bool where
+  run a b := some (decide (a ≤ b))
+  correct a b := by
+    simp only [Primitives.apply, ScalarOrder.ordered, bind, Except.bind, pure, Except.pure]
+    have h : (compare a b != .gt) = decide (a ≤ b) := by
+      apply Bool.eq_iff_iff.mpr
+      simp [scalar_gt, ScalarOrder.not_lt]
+    rw [h]
+    exact RepresentsValue.some _
+
+instance : Binary native .greater α α Bool where
+  run a b := some (decide (a > b))
+  correct a b := by
+    simp only [Primitives.apply, ScalarOrder.ordered, bind, Except.bind, pure, Except.pure]
+    have h : (compare a b == .gt) = decide (a > b) := by
+      apply Bool.eq_iff_iff.mpr
+      simp [scalar_gt]
+    rw [h]
+    exact RepresentsValue.some _
+
+instance : Binary native .greaterEqual α α Bool where
+  run a b := some (decide (a ≥ b))
+  correct a b := by
+    simp only [Primitives.apply, ScalarOrder.ordered, bind, Except.bind, pure, Except.pure]
+    have h : (compare a b != .lt) = decide (a ≥ b) := by
+      apply Bool.eq_iff_iff.mpr
+      simp [ScalarOrder.lt, ScalarOrder.not_lt]
+    rw [h]
+    exact RepresentsValue.some _
+end
+
 instance (native : Primitives.Native) : Binary native .add String String String where
   run a b := some (a + b)
   correct a b := by rw [Primitives.string_concat]; exact RepresentsValue.some _
@@ -383,6 +518,10 @@ instance (native : Primitives.Native) : Unary native .toString UInt64 String whe
 instance (native : Primitives.Native) : Unary native .toBytes String ByteArray where
   run value := some value.toUTF8
   correct value := by rw [Primitives.string_toBytes]; exact RepresentsValue.some _
+
+instance (native : Primitives.Native) : Unary native .toBytes ByteArray ByteArray where
+  run value := some value
+  correct value := RepresentsValue.some value
 
 instance (native : Primitives.Native) : Unary native .toInt Int64 Int64 where
   run value := some (Cel.toInt value)

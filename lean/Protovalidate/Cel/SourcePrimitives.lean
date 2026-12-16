@@ -38,7 +38,7 @@ structure Native where
   doubleFromNat : Nat → UInt64
   doubleParse : String → Option UInt64
   doubleFormat : UInt64 → String
-  regex : String → String → Bool
+  compileRegex : String → Option (String → Bool)
   email : String → Bool
   hostname : String → Bool
   uri : String → Bool
@@ -52,6 +52,11 @@ structure Native where
   durationFormat : Int → String
   defaultField : String → String → Option (Bool × Value)
   now : Int
+
+/-- A schema pattern requires a successful compilation and a match. CEL
+itself reports compilation failure as an error, including under negation. -/
+def Native.regex (native : Native) (pattern value : String) : Bool :=
+  (native.compileRegex pattern).any (· value)
 
 /-- Exact IEEE-754 binary64 observations, with finite values represented as
 integer ratios. Numeric overload selection determines operand promotion. -/
@@ -268,7 +273,7 @@ def apply (native : Native) : Primitive → List Value → Result
   | .sub, [.double a, .double b] => .ok (.double (native.doubleSub a b))
   | .mul, [.double a, .double b] => .ok (.double (native.doubleMul a b))
   | .div, [.double a, .double b] => .ok (.double (native.doubleDiv a b))
-  | .neg, [.double bits] => .ok (.double (bits ^^^ 9223372036854775808))
+  | .neg, [.double bits] => .ok (.double (negateDouble bits))
   | .add, [.string a, .string b] => .ok (.string (a ++ b))
   | .add, [.bytes a, .bytes b] => .ok (.bytes (a ++ b))
   | .add, [.list a, .list b] => .ok (.list (a ++ b))
@@ -297,7 +302,8 @@ def apply (native : Native) : Primitive → List Value → Result
       .ok (.boolean (value.take pattern.length == pattern && pattern.length ≤ value.length))
   | .endsWith, [.bytes value, .bytes pattern] =>
       .ok (.boolean (value.drop (value.length - pattern.length) == pattern && pattern.length ≤ value.length))
-  | .matches, [.string value, .string pattern] => .ok (.boolean (native.regex pattern value))
+  | .matches, [.string value, .string pattern] =>
+      toExcept ((native.compileRegex pattern).map fun test => .boolean (test value)) .invalidFormat
   | .toInt, [value] => intConversion value
   | .toUInt, [value] => uintConversion value
   | .toBool, [value] => boolConversion value
@@ -305,7 +311,7 @@ def apply (native : Native) : Primitive → List Value → Result
   | .toDouble, [.double bits] => .ok (.double bits)
   | .toDouble, [.signed value] => .ok (.double (native.doubleFromInt value))
   | .toDouble, [.unsigned value] => .ok (.double (native.doubleFromNat value))
-  | .toDouble, [.string value] => toExcept ((native.doubleParse value).map Value.double) .invalidFormat
+  | .toDouble, [.string value] => toExcept ((native.doubleParse value).map (Value.double ∘ canonicalDouble)) .invalidFormat
   | .toBytes, [.bytes value] => .ok (.bytes value)
   | .toBytes, [.string value] => .ok (.bytes value.toUTF8.toList)
   | .timestamp, [.string text] => toExcept ((native.timestampParse text).map Value.timestamp) .invalidFormat

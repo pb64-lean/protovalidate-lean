@@ -198,15 +198,7 @@ func runBatch(path, namespace, varName, imports string, out io.Writer) error {
 			// pattern the Go gate accepted, or the build fails here. Then a
 			// differential battery: probe strings derived from the pattern and
 			// labelled by Go's RE2 engine, re-decided by the Lean engine.
-			fmt.Fprintf(w, "#guard Cel.Regex.accepts %s\n", celtolean.LeanString(re))
-			for _, pr := range celtolean.RegexProbes(re) {
-				call := fmt.Sprintf("Cel.regexMatch %s %s", celtolean.LeanString(pr.Input), celtolean.LeanString(re))
-				if pr.Match {
-					fmt.Fprintf(w, "#guard %s\n", call)
-				} else {
-					fmt.Fprintf(w, "#guard !(%s)\n", call)
-				}
-			}
+			fmt.Fprintln(w, celtolean.RegexGuard(re))
 		}
 	}
 	if err := scanner.Err(); err != nil {

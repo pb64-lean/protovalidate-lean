@@ -74,7 +74,7 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	body.WriteString("\n  refine Iff.trans ?_ certificate.acceptance\n")
 	body.WriteString("  dsimp only [certificate, Cel.Source.Compiler.unary, Cel.Source.Compiler.binary,\n")
 	body.WriteString("    Cel.Source.Compiler.memberUnary, Cel.Source.Compiler.memberBinary, Cel.Source.Compiler.asList,\n")
-	body.WriteString("    Cel.Source.Compiler.floatLiteral, Cel.Source.Compiler.NumericView.value,\n")
+	body.WriteString("    Cel.Source.Compiler.floatLiteral, Cel.Source.Compiler.parsedDoubleLiteral, Cel.Source.Compiler.NumericView.value,\n")
 	body.WriteString("    Cel.Source.Compiler.now,\n")
 	body.WriteString("    Cel.Source.Compiler.timestampLiteral, Cel.Source.Compiler.durationLiteral,\n")
 	body.WriteString("    Cel.Source.Compiler.index, Cel.Source.Compiler.Index.run, Cel.Source.ValueCertificate.index,\n")
@@ -92,7 +92,7 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	body.WriteString("    Cel.Source.ValueCertificate.input, Cel.Source.ValueCertificate.literal,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.unary, Cel.Source.ValueCertificate.binary,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.notEqual,\n")
-	body.WriteString("    Cel.Source.ValueCertificate.selectPath,\n")
+	body.WriteString("    Cel.Source.ValueCertificate.selectPath, Cel.Source.ValueCertificate.hasPath, Cel.Source.ValueCertificate.atSource,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.dyn, Cel.Source.ValueCertificate.listMap, Cel.Source.ValueCertificate.listFilter,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.existsOne, Cel.Source.ValueCertificate.existsOneAlias,\n")
 	body.WriteString("    Cel.Source.ValueCertificate.filteredMap,\n")
@@ -108,8 +108,10 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	body.WriteString("    Cel.Semantics.BooleanPredicates.or, Cel.Semantics.BooleanPredicates.all,\n")
 	body.WriteString("    Cel.Semantics.BooleanPredicates.any]\n")
 	body.WriteString("  clear certificate\n")
-	body.WriteString("  try simp only [Option.bind_some, Option.bind_none, Option.map_some, Option.map_none]\n")
-	body.WriteString("  try simp only [Cel.Semantics.array_index_preserves, Cel.Semantics.list_index_preserves, Cel.Semantics.index]\n")
+	// Reduce a successful projection before its consumer (e.g. size) so
+	// both sides of the certificate retain the same lookup guard.
+	body.WriteString("  try simp only [Option.bind_assoc, Option.bind_some, Option.bind_none, Option.map_some, Option.map_none]\n")
+	body.WriteString("  try simp only [Cel.Source.Compiler.dynamic_array_lookup, Cel.Semantics.array_index_preserves, Cel.Semantics.list_index_preserves, Cel.Semantics.index]\n")
 	body.WriteString("  try simp only [Cel.Source.Compiler.option_mapM_guard, Cel.Source.Compiler.option_mapM_some, Cel.Source.Compiler.option_filterM_guard, Cel.Source.Compiler.option_filterM_some, ← Array.isEqv_toList, Array.toList_map, Array.toList_filter, Cel.Source.Compiler.array_filter_length, Array.size_map, List.length_map]\n")
 	body.WriteString("  try (solve | simp only [Cel.Source.Compiler.isEqv_listCompare, Cel.Source.Compiler.listCompare, List.length_map, List.zip_map, List.all_map, Function.comp_def, Prod.map, Array.toList_map] <;> simp_all)\n")
 	if b.listMembership {
@@ -135,7 +137,7 @@ func Certify(original string, translation Options, proof CertificateOptions) (*C
 	body.WriteString("  all_goals try simp only [Option.bind_eq_some_iff, Option.some.injEq, getElem?_eq_some_iff, exists_and_left, exists_and_right, exists_eq_left]\n")
 	body.WriteString("  all_goals try simp +contextual (disch := omega) [Cel.Source.Compiler.bounded_bmod, exists_prop_of_true]\n")
 	body.WriteString("  all_goals try grind\n")
-	body.WriteString("  all_goals try (solve | simp [← Int32.toInt_inj, ← Int64.toInt_inj] <;> rfl)\n")
+	body.WriteString("  all_goals try (solve | simp [← Int32.toInt_inj, ← Int64.toInt_inj, apply_ite (fun result : Option Bool => result = some true)] <;> rfl)\n")
 	body.WriteString("  all_goals try rfl\n")
 	// Discharge closed arithmetic guards for constant-only expressions.
 	body.WriteString("  all_goals try (solve | simp_all +decide)\n")
@@ -337,24 +339,28 @@ func (b *certificateBuilder) observedValue(e ast.Expr, fuel int, environment, va
 		proof + " })"}, nil
 }
 
-// Certify a guarded field chain in one step. An absent intermediate field
-// reflects as a default-object sentinel, whereas its Lean getter returns a
-// concrete message. Only the terminal observation has to agree.
-func (b *certificateBuilder) guardedSelection(e ast.Expr, fuel int, environment string) (certificatePiece, error) {
-	var path []ast.Expr
-	for e.Kind() == ast.SelectKind {
-		operand := e.AsSelect().Operand()
-		if b.translator.exprTypes[operand.ID()].key != nil {
-			break // map selection has its own lookup certificate
-		}
-		path = append(path, e)
-		e = operand
+// Certify a field chain on a lookup or comprehension element in one step.
+// An absent intermediate field reflects as a default-object sentinel, so
+// only the terminal observation must agree.
+func (b *certificateBuilder) selection(e ast.Expr, fuel int, environment string, value piece, presence bool) (certificatePiece, error) {
+	field := e
+	if presence {
+		field = e.AsCall().Args()[0]
 	}
-	receiver, err := b.expression(e, fuel-len(path), environment)
+	path, dynDepth := b.translator.selectionPath(field, presence)
+	root := path[0].AsSelect().Operand()
+	// Root-level observation cases cannot split fields of a local binder.
+	base := unwrapDyn(root)
+	boundChain := len(path) > 1 && base.Kind() == ast.IdentKind && len(b.translator.bound[base.AsIdent()]) != 0
+	if len(value.guards) == 0 && !boundChain {
+		value = b.translator.widen(value)
+		observed, err := b.observedValue(e, fuel, environment, value.text)
+		return b.terminal(observed, value.valueType), err
+	}
+	receiver, err := b.expression(root, fuel-len(path)-dynDepth, environment)
 	if err != nil {
 		return certificatePiece{}, err
 	}
-	slices.Reverse(path)
 	fields := make([]string, len(path))
 	projection := atom("observedValue", kTerm)
 	definitions := append([]string{"Cel.Source.selectFields", "Cel.Source.reflect", "Cel.Source.Reflect.reflect"}, b.options.ObservationSimp...)
@@ -365,14 +371,29 @@ func (b *certificateBuilder) guardedSelection(e ast.Expr, fuel int, environment 
 		fields[i] = leanString(name)
 		typ := b.translator.originType(b.translator.origins[field.ID()])
 		deeper := i+1 < len(path)
+		if presence && !deeper {
+			if typ.view == nil {
+				return certificatePiece{}, fmt.Errorf("cannot certify presence of unresolved field %q", name)
+			}
+			// Test the base field before projecting its CEL value. This keeps
+			// implicit zero tests at storage width and preserves Option presence.
+			projection = atom(b.translator.presenceText("observedValue", path), kBool)
+			break
+		}
 		getter := typ.fieldGetter(projection.text, name, deeper)
 		if deeper {
-			raw := projection.text + "." + leanIdent(name)
-			if typ.scalar != PathMessageField {
-				steps = append(steps, "(show "+getter+" = "+raw+".getD default from rfl)")
+			raw := projection.text + "." + ProtoFieldIdent(name)
+			oneof := typ.view != nil && typ.view.Oneof != ""
+			if oneof {
+				raw = projection.text + "." + leanIdent(typ.view.Oneof)
+			} else if typ.view == nil && typ.scalar != PathMessageField {
+				steps = append(steps, "(show "+getter+" = "+raw+".getD _root_.Inhabited.default from rfl)")
 			}
 			hyp := "field" + strconv.Itoa(i)
 			law += "cases " + hyp + " : " + raw + " <;> "
+			if oneof {
+				law += "(try case' some payload => cases payload) <;> "
+			}
 			if i > 0 {
 				// Reduce this receiver with the preceding presence cases.
 				law += "(try simp only [" + strings.Join(steps, ", ") + ", Option.getD_none, Option.getD_some] at " + hyp + ") <;> (try contradiction) <;> "
@@ -384,11 +405,30 @@ func (b *certificateBuilder) guardedSelection(e ast.Expr, fuel int, environment 
 	projection = b.translator.widen(projection)
 	definitions = append(definitions, steps...)
 	definitions = append(definitions, "bind", "Except.bind")
+	// Compare reflections after the presence cases have reduced the getter.
+	// Reusing the original projection here would lose those reductions.
 	law += "(try simp only [" + strings.Join(definitions, ", ") + "]) <;> " +
-		"simpa [Cel.Source.select, Cel.Source.Value.field?, " + strings.Join(definitions, ", ") +
-		"] using! Cel.Source.RepresentsValue.some (" + projection.text + ")"
-	selected := certificatePiece{text: "(Cel.Source.ValueCertificate.selectPath " + receiver.asValue().text +
-		" [" + strings.Join(fields, ", ") + "] (fun observedValue => some (" + projection.text + ")) (" + law + "))"}
+		"(try simp [Cel.Source.select, Cel.Source.Value.field?, " + strings.Join(definitions, ", ") +
+		"]) <;> first | exact Cel.Source.RepresentsValue.some _ | " +
+		"(intro; simp [Cel.Source.reflect, Cel.Source.Reflect.reflect] <;> rfl)"
+	var selected certificatePiece
+	if presence {
+		last := len(fields) - 1
+		selected.text = "(Cel.Source.ValueCertificate.hasPath " + receiver.asValue().text +
+			" [" + strings.Join(fields[:last], ", ") + "] " + fields[last] + " (fun observedValue => " + projection.text + ") (" + law + "))"
+	} else {
+		selected.text = "(Cel.Source.ValueCertificate.selectPath " + receiver.asValue().text +
+			" [" + strings.Join(fields, ", ") + "] (fun observedValue => some (" + projection.text + ")) (" + law + "))"
+	}
+	if dynDepth > 0 {
+		// The path certificate skips dyn, which consumes one unit of fuel
+		// but leaves evaluation unchanged. Have Lean check that equality.
+		source, _, err := sourceExpr(e)
+		if err != nil {
+			return certificatePiece{}, err
+		}
+		selected.text = "(Cel.Source.ValueCertificate.atSource " + selected.text + " " + strconv.Itoa(fuel) + " " + source + " rfl)"
+	}
 	return b.terminal(selected, projection.valueType), nil
 }
 
@@ -433,7 +473,7 @@ func (b *certificateBuilder) expressionAs(e ast.Expr, fuel int, environment stri
 			value = "(" + leanBytes([]byte(v)).text + ")"
 			law = "(by simp [Cel.Source.reflect, Cel.Source.Reflect.reflect, Cel.Source.Literal.value, Cel.Source.Primitives.bytes_toList])"
 		case types.Null:
-			value = "(none : Option Int64)"
+			value = "Cel.Source.Compiler.NullValue.null"
 		default:
 			return certificatePiece{}, fmt.Errorf("source certificate literal bridge not installed for %T", v)
 		}
@@ -468,12 +508,7 @@ func (b *certificateBuilder) expressionAs(e ast.Expr, fuel int, environment stri
 		if err != nil {
 			return certificatePiece{}, err
 		}
-		if len(value.guards) > 0 {
-			return b.guardedSelection(e, fuel, environment)
-		}
-		value = b.translator.widen(value)
-		piece, err := b.observedValue(e, fuel, environment, value.text)
-		return b.terminal(piece, value.valueType), err
+		return b.selection(e, fuel, environment, value, false)
 	case ast.ListKind:
 		items := e.AsList().Elements()
 		elem := b.literalElement(e, expected)
@@ -545,10 +580,7 @@ func (b *certificateBuilder) expressionAs(e ast.Expr, fuel int, environment stri
 			if err != nil {
 				return certificatePiece{}, err
 			}
-			if len(value.guards) > 0 {
-				return certificatePiece{}, fmt.Errorf("source certificate guarded presence bridge not installed")
-			}
-			return b.observedValue(e, fuel, environment, value.text)
+			return b.selection(e, fuel, environment, value, true)
 		}
 		if member && (name == "all" || name == "exists" || name == "map" || name == "filter" || name == "exists_one" || name == "existsOne") &&
 			(len(args) == 2 || (name == "map" && len(args) == 3)) && args[0].Kind() == ast.IdentKind {
@@ -616,6 +648,17 @@ func (b *certificateBuilder) expressionAs(e ast.Expr, fuel int, environment stri
 		}
 		if member {
 			args = append([]ast.Expr{c.Target()}, args...)
+		}
+		if name == "double" && len(args) == 1 && b.translator.exprTypes[args[0].ID()].dom == nil {
+			b.requirements["Cel.Source.Compiler.FloatingParsing"] = true
+			if literal, ok := stringLiteral(args[0]); ok && !member {
+				result := "none"
+				if value, valid := parseDouble(literal); valid {
+					result = fmt.Sprintf("(some 0x%016x)", math.Float64bits(value))
+				}
+				return b.floating(call("Cel.Source.Compiler.parsedDoubleLiteral", native, "("+environment+")",
+					strconv.Itoa(fuel-2), leanString(literal), result, "(by decide +kernel)")), nil
+			}
 		}
 		if (name == "timestamp" || name == "duration") && len(args) == 1 && !member {
 			if literal, ok := stringLiteral(args[0]); ok {

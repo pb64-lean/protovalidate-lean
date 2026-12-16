@@ -60,6 +60,8 @@ func TestCollectionAndFormatCertificates(t *testing.T) {
 		{"Array UInt32", "[this] == [[1]]"},
 		{"Array Int32", "this in [this]"},
 		{"Std.HashMap UInt32 String", "this[dyn(0)] == 'foo'"},
+		{"Std.HashMap Int64 String", "this[dyn(0.0)] == 'foo'"},
+		{"Array Int64", "this.all(forall, forall > 0)"},
 		{"Std.HashMap Int32 String", "this[dyn(2147483648u)] == 'foo'"},
 		{"Array UInt32", "this == [1]"},
 		{"Array UInt32", "[this][0][0] == 4294967296u"},
@@ -71,6 +73,30 @@ func TestCollectionAndFormatCertificates(t *testing.T) {
 		{"String", "this.isIpPrefix(2+2, !(1/0 == 0))"},
 		{"String", "this.isHostAndPort(!(1/0 == 0))"},
 		{"String", "this.isIp(int(4u))"},
+		{"Int64", "dyn(this) != null"},
+		{"String", "null == dyn(this)"},
+		{"ByteArray", "bytes(this) == this"},
+		{"Bool", "this < true"},
+		{"Bool", "this <= false"},
+		{"String", "this > 'a'"},
+		{"String", "this <= 'x'"},
+		{"ByteArray", "this >= b'x'"},
+		{"ByteArray", "this < b'abc'"},
+		{"Cel.Duration", "this == duration('1s')"},
+		{"Cel.Timestamp", "this != timestamp('1970-01-01T00:00:00Z')"},
+		{"String", "double('1.5') == 1.5"},
+		{"String", "-double('NaN') != 0.0"},
+		{"String", "double('bad') != null"},
+		{"String", "double(this) == 1.5"},
+		{"String", "double(this) != null"},
+		{"Array Int64", "this[dyn(0.0)] == 0"},
+		{"Array Int64", "this[dyn(1u)] != 0"},
+		{"Array Int64", "!(this[dyn(0.5)] == 1)"},
+		{"Float", "[1, 2][dyn(this)] > 0"},
+		{"UInt64", "[1, 2][dyn(this)] > 0"},
+		{"Float", "double(this) > 0.0"},
+		{"Array Int64", "this[dyn(0.0)] != null"},
+		{"Array String", "double(this[dyn(0.0)]) > 0.0"},
 	} {
 		t.Run(test.expression, func(t *testing.T) {
 			opts := Options{PathAttrs: PathAttrsForLeanType(test.carrier, 0)}
@@ -186,6 +212,40 @@ func TestGuardedMessageFieldCertificate(t *testing.T) {
 	if !strings.Contains(cert.Predicate, ".innerD.qty.toUInt64") ||
 		!strings.Contains(cert.Proof, "observedValue.innerD") || !strings.Contains(cert.Proof, ".qty.toUInt64") {
 		t.Errorf("%s: missing message getter or widened field in predicate or certificate", expr)
+	}
+}
+
+func TestGuardedDynPresenceCertificate(t *testing.T) {
+	opts := Options{
+		PathAttrs: map[string]PathAttr{
+			"profiles": PathArray, "profiles[*]": PathMessage,
+			"profiles[*].home": PathMessageField, "profiles[*].home.city": PathString,
+		},
+		FieldViews: map[string]FieldView{
+			"profiles[*].home": {Default: "{}"}, "profiles[*].home.city": {Default: `""`},
+		},
+	}
+	plain, err := Translate("has(this.profiles[0].home.city)", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expr := range []string{
+		"has(dyn(this.profiles[0].home).city)",
+		"has(dyn(dyn(this.profiles[0].home)).city)",
+	} {
+		cert, err := Certify(expr, opts, CertificateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cert.Predicate != plain.Lean || !strings.Contains(cert.Predicate, ".home with | none => false") {
+			t.Errorf("%s: expected guarded presence %s, got %s", expr, plain.Lean, cert.Predicate)
+		}
+		if !strings.Contains(cert.Proof, `["home"] "city"`) || !strings.Contains(cert.Proof, cert.Source.Expr) {
+			t.Errorf("%s: certificate must cover the full field chain and the original dyn tree", expr)
+		}
+	}
+	if _, err := Certify("has(dyn(this.profiles[0].home.city).name)", opts, CertificateOptions{}); err == nil {
+		t.Error("accepted a field selection on a dynamic string")
 	}
 }
 

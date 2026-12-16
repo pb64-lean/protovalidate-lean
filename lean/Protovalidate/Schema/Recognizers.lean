@@ -7,11 +7,13 @@ public import Protovalidate.Cel.SourcePrimitives
 
 namespace Cel.Source.Primitives
 
-/-- The runtime recognizer boundary is per named scalar operation. Regex
-agreement is needed only for patterns admitted by the supported engine. -/
+/-- An admitted pattern must compile successfully on the backend, and
+its matcher must agree on every input. `Cel.Regex.accepts` checks the
+Go parser's rune, height, repetition and instruction budgets. Agreement
+with the independent backend remains a hypothesis tested on finite samples. -/
 structure Recognizers (native : Native) : Prop where
-  regex : ∀ pattern value, Cel.Regex.accepts pattern = true →
-    native.regex pattern value = Cel.regexMatch value pattern
+  compileRegex : ∀ pattern, Cel.Regex.accepts pattern = true →
+    native.compileRegex pattern = some (fun value => Cel.regexMatch value pattern)
   email : ∀ value, native.email value = value.isEmail
   hostname : ∀ value, native.hostname value = value.isHostname
   uri : ∀ value, native.uri value = value.isUri
@@ -20,12 +22,20 @@ structure Recognizers (native : Native) : Prop where
   ipPrefix : ∀ value version strict, native.ipPrefix value version strict = value.isIpPrefix version strict
   hostAndPort : ∀ value required, native.hostAndPort value required = value.isHostAndPort required
 
+theorem Recognizers.regex {native : Native} (recognized : Recognizers native)
+    (pattern value : String) (supported : Cel.Regex.accepts pattern = true) :
+    native.regex pattern value = Cel.regexMatch value pattern := by
+  rw [Native.regex, recognized.compileRegex pattern supported]
+  rfl
+
 theorem matches_recognizes (native : Native) (recognized : Recognizers native)
     (pattern value : String) (supported : Cel.Regex.accepts pattern = true) :
     apply native .matches [reflect value, reflect pattern] =
       .ok (.boolean (Cel.regexMatch value pattern)) := by
-  change Except.ok (Value.boolean (native.regex pattern value)) = _
-  rw [recognized.regex pattern value supported]
+  change toExcept ((native.compileRegex pattern).map fun test =>
+    Value.boolean (test value)) .invalidFormat = _
+  rw [recognized.compileRegex pattern supported]
+  rfl
 
 theorem email_recognizes (native : Native) (recognized : Recognizers native) (value : String) :
     apply native .isEmail [reflect value] = .ok (.boolean value.isEmail) := by

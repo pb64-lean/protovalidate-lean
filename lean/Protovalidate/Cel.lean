@@ -4,6 +4,7 @@ public import Protovalidate.Cel.Regex
 public import Protovalidate.Cel.Format
 public import Protovalidate.Cel.Time
 public import Protovalidate.Cel.Decimal
+public import Protovalidate.Cel.ParseDouble
 public import Protovalidate.Cel.Numeric
 public import Protovalidate.Cel.Unique
 
@@ -58,6 +59,13 @@ def ByteArray.startsWith (b pre : ByteArray) : Bool :=
 /-- protovalidate extends CEL `endsWith` to bytes. -/
 def ByteArray.endsWith (b suf : ByteArray) : Bool :=
   decide (suf.size ≤ b.size) && b.extract (b.size - suf.size) b.size == suf
+
+/-- CEL orders bytes lexicographically, comparing unsigned octets. -/
+instance : Ord ByteArray := ⟨fun a b => compare a.toList b.toList⟩
+instance : LT ByteArray := ⟨fun a b => compare a b = .lt⟩
+instance : LE ByteArray := ⟨fun a b => ¬ b < a⟩
+instance (a b : ByteArray) : Decidable (a < b) := inferInstanceAs (Decidable (compare a b = .lt))
+instance (a b : ByteArray) : Decidable (a ≤ b) := inferInstanceAs (Decidable (¬ b < a))
 
 /-- CEL `isInf(sign)`: infinity check restricted by sign (0 matches either). -/
 def Float.isInfSign (x : Float) (sign : Int) : Bool :=
@@ -125,7 +133,7 @@ instance : Contains ByteArray ByteArray where
 
 /-! ## Type conversions (CEL `int()`, `uint()`, `double()`, `bool()`)
 
-The value functions are total. Generated integer and Boolean conversions check
+The value functions are total. Generated partial conversions check
 definedness before using the value. -/
 
 class ToInt (α : Type u) where
@@ -192,6 +200,23 @@ instance : UIntConversionOk Float :=
   ⟨fun x => !x.isNaN && !x.isInf && 0.0 ≤ x && x < 18446744073709551616.0⟩
 instance : UIntConversionOk String := ⟨fun s => s.toNat?.any (· < 2 ^ 64)⟩
 
+/-- Keep dynamic double lookup on the ordinary checked integer paths. -/
+def lookupDoubleInt64? (m : Std.HashMap Int64 α) (key : Float) : Option α :=
+  Numeric.lookupDouble? key (fun i => m[i]?)
+    (fun u => if toIntOk u then m[toInt u]? else none)
+
+def lookupDoubleInt32? (m : Std.HashMap Int32 α) (key : Float) : Option α :=
+  Numeric.lookupDouble? key (lookupInt32? m)
+    (fun u => if toIntOk u then lookupInt32? m (toInt u) else none)
+
+def lookupDoubleUInt64? (m : Std.HashMap UInt64 α) (key : Float) : Option α :=
+  Numeric.lookupDouble? key (fun i => if toUIntOk i then m[toUInt i]? else none)
+    (fun u => m[u]?)
+
+def lookupDoubleUInt32? (m : Std.HashMap UInt32 α) (key : Float) : Option α :=
+  Numeric.lookupDouble? key (fun i => if toUIntOk i then lookupUInt32? m (toUInt i) else none)
+    (lookupUInt32? m)
+
 class ToDouble (α : Type u) where
   toDouble : α → Float
 
@@ -203,6 +228,21 @@ instance : ToDouble Int32 := ⟨fun x => x.toInt64.toFloat⟩
 instance : ToDouble Int64 := ⟨Int64.toFloat⟩
 instance : ToDouble UInt32 := ⟨fun x => x.toUInt64.toFloat⟩
 instance : ToDouble UInt64 := ⟨UInt64.toFloat⟩
+instance : ToDouble String := ⟨fun text => Float.ofBits ((Decimal.parseBits? text).getD 0)⟩
+
+/-- Numeric conversion is total. Strings can fail on syntax or overflow. -/
+class DoubleConversionOk (α : Type u) where
+  valid : α → Bool
+
+def toDoubleOk [DoubleConversionOk α] (a : α) : Bool := DoubleConversionOk.valid a
+
+instance : DoubleConversionOk Float := ⟨fun _ => true⟩
+instance : DoubleConversionOk Float32 := ⟨fun _ => true⟩
+instance : DoubleConversionOk Int32 := ⟨fun _ => true⟩
+instance : DoubleConversionOk Int64 := ⟨fun _ => true⟩
+instance : DoubleConversionOk UInt32 := ⟨fun _ => true⟩
+instance : DoubleConversionOk UInt64 := ⟨fun _ => true⟩
+instance : DoubleConversionOk String := ⟨fun text => (Decimal.parseBits? text).isSome⟩
 
 class ToBool (α : Type u) where
   toBool : α → Bool
@@ -376,10 +416,15 @@ instance : HomArithOk (List α) := {}
 instance : HomArithOk (Array α) := {}
 
 instance : HomArithOk Timestamp where
-  subOk a b := a.valid && b.valid && google.protobuf.Duration.inRange (a.toTotalNanos - b.toTotalNanos)
+  -- CEL-Go scales the whole seconds before adding the fractional difference.
+  subOk a b := a.valid && b.valid &&
+    google.protobuf.Duration.inRange ((a.seconds.toInt - b.seconds.toInt) * 1000000000) &&
+    google.protobuf.Duration.inRange (a.toTotalNanos - b.toTotalNanos)
 instance : ArithOk Timestamp Duration where
   addOk a b := a.valid && b.valid && google.protobuf.Timestamp.inRange (a.toTotalNanos + b.toTotalNanos)
-  subOk a b := a.valid && b.valid && google.protobuf.Timestamp.inRange (a.toTotalNanos - b.toTotalNanos)
+  -- Subtraction first negates the duration, which can overflow at Int64.min.
+  subOk a b := a.valid && b.valid && google.protobuf.Duration.inRange (-b.toTotalNanos) &&
+    google.protobuf.Timestamp.inRange (a.toTotalNanos - b.toTotalNanos)
 instance : ArithOk Duration Timestamp where
   addOk a b := a.valid && b.valid && google.protobuf.Timestamp.inRange (a.toTotalNanos + b.toTotalNanos)
 instance : HomArithOk Duration where

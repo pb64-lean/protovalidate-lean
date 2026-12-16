@@ -1,0 +1,13 @@
+syntax = "proto3";
+package common.v1;
+
+// This dependency provides only the base message module.
+message Location {
+  optional string city = 1;
+  Kind kind = 2;
+}
+
+// The generated enum also has a codec function named builder.
+enum Kind {
+  builder = 0;
+}

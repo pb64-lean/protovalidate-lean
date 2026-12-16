@@ -1,0 +1,10 @@
+syntax = "proto3";
+package common.v1;
+
+import "buf/validate/validate.proto";
+import "examples/common/waypoint.proto";
+
+// The local Address observation must use the transitive Location validator.
+message Delivery {
+  Address address = 1 [(buf.validate.field).cel_expression = "this.location.city != ''"];
+}

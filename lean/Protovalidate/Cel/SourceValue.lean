@@ -6,6 +6,19 @@ public import Std.Data.HashMap
 
 namespace Cel.Source
 
+/-- Lean's binary64 model has one NaN. Preserve both signed zeros and both
+infinities when interpreting a raw CEL or descriptor bit pattern. -/
+def nanBits (bits : UInt64) : Prop :=
+  bits.toNat / 2^52 % 2048 = 2047 ∧ bits.toNat % 2^52 ≠ 0
+
+instance (bits : UInt64) : Decidable (nanBits bits) := by unfold nanBits; infer_instance
+
+def canonicalDouble (bits : UInt64) : UInt64 :=
+  if nanBits bits then 0x7ff8000000000000 else bits
+
+def negateDouble (bits : UInt64) : UInt64 :=
+  if nanBits bits then 0x7ff8000000000000 else bits ^^^ 0x8000000000000000
+
 /-- CEL observations do not use generated Lean carriers. Integer arithmetic
 uses mathematical values; double observations retain their exact IEEE bits.
 An object slot stores `(descriptorName, present, valueOrDefault)`. -/

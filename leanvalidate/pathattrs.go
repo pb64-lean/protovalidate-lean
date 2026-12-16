@@ -26,6 +26,7 @@ import (
 type pathTypes struct {
 	attrs    map[string]celtolean.PathAttr
 	messages map[string]string
+	views    map[string]celtolean.FieldView
 }
 
 func (p *pathTypes) record(path string, attr celtolean.PathAttr, msg protoreflect.MessageDescriptor) {
@@ -45,7 +46,7 @@ func (p *pathTypes) record(path string, attr celtolean.PathAttr, msg protoreflec
 }
 
 func (p pathTypes) options(opts celtolean.Options) celtolean.Options {
-	opts.PathAttrs, opts.MessageTypes = p.attrs, p.messages
+	opts.PathAttrs, opts.MessageTypes, opts.FieldViews = p.attrs, p.messages, p.views
 	return opts
 }
 
@@ -103,10 +104,6 @@ func pathFieldsForAuthorization(principal, request protoreflect.MessageDescripto
 	if err != nil {
 		return nil, err
 	}
-	uses, err := celtolean.SelectUses(cel)
-	if err != nil {
-		return nil, err
-	}
 	out := map[string]celtolean.ThisField{}
 	for _, root := range []struct {
 		name string
@@ -125,22 +122,6 @@ func pathFieldsForAuthorization(principal, request protoreflect.MessageDescripto
 			}
 			if fixed {
 				out[path] = view
-				continue
-			}
-			// Container element and map-key expressions depend on generated
-			// binders/guards, so they cannot use a static PathFields replacement.
-			// Ordinary scalar access remains exact, but a final presence-bearing
-			// field would otherwise be emitted as raw Option/sum storage instead
-			// of CEL's value-or-default. Fail closed only for a terminal value use;
-			// has(path) continues through the generated presence accessor.
-			if uses[path].Value {
-				field, belowContainer, err := descriptorPathLeaf(root.msg, relative)
-				if err != nil {
-					return nil, fmt.Errorf("path this.%s: %w", path, err)
-				}
-				if belowContainer && field != nil && field.HasPresence() {
-					return nil, fmt.Errorf("path this.%s accesses explicit-presence field %q as a value below a repeated/map container; this value-or-default view is not yet supported soundly (has(...) alone is supported)", path, field.Name())
-				}
 			}
 		}
 	}
@@ -214,6 +195,7 @@ func descriptorCELPathView(message protoreflect.MessageDescriptor, rootText, pat
 		if field.IsList() || field.IsMap() {
 			return celtolean.ThisField{}, false, nil
 		}
+		name := celtolean.ProtoFieldIdent(component)
 		if i < len(components)-1 && field.Message() != nil {
 			remaining := strings.Join(components[i+1:], ".")
 			leaf, container, err := descriptorPathLeaf(field.Message(), remaining)
@@ -225,18 +207,17 @@ func descriptorCELPathView(message protoreflect.MessageDescriptor, rootText, pat
 			if err != nil || !direct {
 				return celtolean.ThisField{}, direct, err
 			}
-			storage := text + "." + celtolean.LeanIdent(component)
+			storage := text + "." + name
 			pattern := "some " + selected
 			if oneof := field.ContainingOneof(); oneof != nil && !oneof.IsSynthetic() {
 				storage = text + "." + celtolean.LeanIdent(string(oneof.Name()))
-				pattern = "some (." + celtolean.LeanIdent(component) + " " + selected + ")"
+				pattern = "some (." + name + " " + selected + ")"
 			}
 			return celtolean.ThisField{
 				Text: "(match " + storage + " with | " + pattern + " => " + inner.Text + " | _ => " + descriptorDefaultText(leaf) + ")",
 				Has:  "(match " + storage + " with | " + pattern + " => " + inner.Has + " | _ => false)",
 			}, true, nil
 		}
-		name := celtolean.LeanIdent(component)
 		if oneof := field.ContainingOneof(); oneof != nil && !oneof.IsSynthetic() {
 			storage := text + "." + celtolean.LeanIdent(string(oneof.Name()))
 			view = celtolean.ThisField{
@@ -288,8 +269,14 @@ func descriptorCELPathFields(message protoreflect.MessageDescriptor, expression,
 				return nil, err
 			}
 			if direct {
+				// Fix the result type before Lean elaborates nested matches.
+				// Otherwise a zero in an absent branch can default to Nat.
+				typ, err := scalarText(leaf.Kind(), leaf.Enum(), leaf.Message())
+				if err != nil {
+					return nil, err
+				}
 				result[path] = celtolean.ThisField{
-					Text: "(if " + first.Has + " then " + inner.Text + " else " + descriptorDefaultText(leaf) + ")",
+					Text: "(if " + first.Has + " then " + inner.Text + " else " + descriptorDefaultText(leaf) + " : " + typ + ")",
 					Has:  "(if " + first.Has + " then " + inner.Has + " else false)",
 				}
 			}
@@ -316,16 +303,50 @@ func descriptorDefaultText(field protoreflect.FieldDescriptor) string {
 		return "0.0"
 	case protoreflect.EnumKind:
 		if zero := field.Enum().Values().ByNumber(0); zero != nil {
-			return "." + celtolean.LeanIdent(string(zero.Name()))
+			return "." + celtolean.ProtoEnumIdent(string(zero.Name()))
 		}
-		return "default"
-	case protoreflect.BytesKind, protoreflect.MessageKind, protoreflect.GroupKind:
-		return "default"
+		// Match grpc-lean's zero for an imported enum without a named zero.
+		return "(.«Unknown.Value» 0)"
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		// grpc-lean uses opaque partial defs for the message default and
+		// for directly stored enums in its structure literal. Other fields
+		// default to scalar zeros, empty collections or none. In particular,
+		// nested messages stay absent, even for recursive descriptors.
+		msg := field.Message()
+		var defaults []string
+		fields := msg.Fields()
+		for i := 0; i < fields.Len(); i++ {
+			f := fields.Get(i)
+			if f.Kind() == protoreflect.EnumKind && !f.IsList() && !f.HasPresence() {
+				name := celtolean.ProtoFieldIdent(string(f.Name()))
+				defaults = append(defaults, name+" := "+descriptorDefaultText(f))
+			}
+		}
+		return "({" + strings.Join(defaults, ", ") + "} : " + baseQualified(msg.FullName()) + ")"
+	case protoreflect.BytesKind:
+		return "_root_.ByteArray.empty"
 	default:
 		return "0"
 	}
 }
 
+func descriptorFieldView(fd protoreflect.FieldDescriptor) celtolean.FieldView {
+	if !fd.HasPresence() {
+		// Validation rules such as required do not add a protobuf presence bit.
+		// Type the projection independently of a guarded lookup so Lean need
+		// not reduce the lookup while elaborating a projection such as toBits.
+		receiver := baseQualified(fd.ContainingMessage().FullName())
+		present := descriptorHasText(fd, "item."+celtolean.ProtoFieldIdent(string(fd.Name())))
+		return celtolean.FieldView{ImplicitPresence: "(fun (item : " + receiver + ") => " + present + ")"}
+	}
+	view := celtolean.FieldView{Default: descriptorDefaultText(fd)}
+	if group := fd.ContainingOneof(); group != nil && !group.IsSynthetic() {
+		view.Oneof = string(group.Name())
+	}
+	return view
+}
+
+// Numeric zero for required and ignore-zero rules includes both signs.
 func descriptorFloatZero(kind protoreflect.Kind, value string) string {
 	if kind == protoreflect.FloatKind {
 		value += ".toFloat"
@@ -346,7 +367,8 @@ func descriptorHasText(field protoreflect.FieldDescriptor, value string) string 
 	case protoreflect.BoolKind:
 		return value
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return "!(" + descriptorFloatZero(field.Kind(), value) + ")"
+		// Protobuf reflection (and hence CEL has) distinguishes -0 from +0.
+		return value + ".toBits != 0"
 	case protoreflect.EnumKind:
 		return value + ".toInt32 != 0"
 	case protoreflect.MessageKind, protoreflect.GroupKind:
@@ -505,8 +527,11 @@ func stepValue(fd protoreflect.FieldDescriptor, asElement bool) (celtolean.PathA
 	}
 	switch fd.Kind() {
 	case protoreflect.MessageKind, protoreflect.GroupKind:
+		// A proto3 optional field's synthetic oneof has no storage of its
+		// own. The generated field is the same Option as for a plain message.
+		group := fd.ContainingOneof()
 		if !asElement && fd.HasPresence() && !fd.ContainingMessage().IsMapEntry() &&
-			fd.ContainingOneof() == nil && !strings.HasPrefix(string(fd.Message().FullName()), "google.protobuf.") {
+			(group == nil || group.IsSynthetic()) && !strings.HasPrefix(string(fd.Message().FullName()), "google.protobuf.") {
 			return celtolean.PathMessageField, resolveNode{msg: fd.Message()}
 		}
 		return celtolean.PathMessage, resolveNode{msg: fd.Message()}
@@ -589,6 +614,14 @@ func (attrs *pathTypes) resolve(paths map[string]bool, start resolveNode, root s
 			}
 
 			attr, next := stepValue(fd, asElement)
+			// Select from the actual receiver, not a static path substitution:
+			// a comprehension variable or a guarded lookup has its own scope.
+			if node.msg != nil {
+				if attrs.views == nil {
+					attrs.views = map[string]celtolean.FieldView{}
+				}
+				attrs.views[withComp] = descriptorFieldView(fd)
+			}
 			recordElements(withComp, next.container)
 			if attr == celtolean.PathEnumInt && !last {
 				return fmt.Errorf("path this.%s selects through the enum-typed field %q", path, comp)

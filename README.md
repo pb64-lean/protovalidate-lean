@@ -265,7 +265,8 @@ Lean directly):
 - **`required`**: explicit-presence fields are *unwrapped* — the validated
   field drops its `Option` (validate reports `required` on `none`, `toBase`
   re-wraps with `some`); implicit-presence fields gain a non-zero rule;
-- **`ignore`**: `IGNORE_ALWAYS` drops the field's rules;
+- **`ignore`** drops both the checks and their proof requirements for
+  `IGNORE_ALWAYS`, including ignored item and map rules.
   `IGNORE_IF_ZERO_VALUE` becomes a zero-escape disjunct
   (`{ x : String // x.isEmpty ∨ (x.isEmail) }`) with a fast path in validate.
 
@@ -284,8 +285,14 @@ RE2-labelled probe strings (see
 [regex assurance](#regex-assurance-what-the-guards-do-and-do-not-say)) — and
 decided at runtime by the pure-Lean engine in
 `Protovalidate.Cel.Regex` (a Pike-VM NFA: classes, Perl classes, anchors,
-alternation, bounded quantifiers; linear time, total). The
-`email/hostname/ip/uri/...` formats are real implementations in
+alternation and bounded quantifiers).
+
+An explicitly present empty string that fails a format check gets the
+corresponding Buf violation ID, such as `string.email_empty` or
+`string.uri_empty`. This also applies to the first failing repeated item,
+map key or map value. The empty URI reference is valid.
+
+The `email/hostname/ip/uri/...` formats are real implementations in
 `Protovalidate.Cel.Format` following protovalidate's grammars, differentially
 tested at Lean compile time against protovalidate's own conformance suite (see
 [format assurance](#format-assurance-what-the-battery-does-and-does-not-say)).
@@ -374,7 +381,7 @@ The code generator wraps the translated proposition in `{ x : T // … }`.
 | CEL | Lean | note |
 |---|---|---|
 | `&&` `\|\|` `!` | `∧` `∨` `¬` | Props; `&&`/`\|\|` chains flattened |
-| `==` `!=` | `=` `≠` | Total propositional operands use `↔` or its negation. Floating operands use `Cel.floatEq` or its negation. |
+| `==` `!=` | `=` `≠` | Total propositional operands use `↔` or its negation. Floating operands use `Cel.floatEq` or its negation. Timestamps and durations use `BEq` on total nanoseconds, ignoring unknown fields. |
 | `<` `<=` `>` `>=` | `<` `≤` `>` `≥` | `Cel.floatOrderOk` guards ordered double comparisons against NaN |
 | Enum comparisons | `e.toInt32 = n`, `e.toInt32 < n`, … | Descriptor-typed enum operands use their protobuf numbers |
 | `e in c` | `Cel.containsBy (fun a b => a == b) e (Cel.toList c)` | `Cel.toList` supplies sequence elements or map keys. The comparator adapts to known numeric and enum types. |
@@ -395,7 +402,7 @@ The code generator wraps the translated proposition in `{ x : T // … }`.
 | `l.unique()` | `Cel.uniqueBy (fun a b => a == b) (Cel.toList l)` | Decidable pairwise distinctness. Known enum and `float` elements compare through `.toInt32` and `.toFloat`. |
 | `isNan` `isInf` | `.isNaN` `.isInf`/`.isInfSign` | |
 | `isEmail` `isHostname` `isUri` `isUriRef` `isIp` `isIpPrefix` `isHostAndPort` | `.isEmail` ... | real grammars in `Cel.Format` (HTML-standard email, RFC 1034, RFC 4291 + RFC 4007 zones, RFC 3986 + RFC 6874, CIDR) |
-| `int() uint() double() bool()` | `Cel.toInt` / `Cel.toUInt` / `Cel.toDouble` / `Cel.toBool` | `int`, `uint`, and `bool` add definedness guards |
+| `int() uint() double() bool()` | `Cel.toInt` / `Cel.toUInt` / `Cel.toDouble` / `Cel.toBool` | Partial conversions add definedness guards. String literals passed to `double` fold to binary64 bits or a failing guard. |
 | `string(e)` / `bytes(e)` / `dyn(e)` | `Cel.toString e` / `e.toUTF8` / `e` | `Cel.toStringOk e` guards string conversion, including UTF-8 validation for bytes |
 | `timestamp(e)` / `duration(e)` | `Cel.Timestamp.mk s n` / `Cel.Duration.mk s n` for literals | Runtime parsing uses `Cel.timestamp` / `Cel.duration` with definedness guards |
 | Free `now` | Code generation error | Validators have no evaluation timestamp |
@@ -477,9 +484,12 @@ defined result for every selected element, even if only the size is read.
   descriptor typing.
 - **Indexing**: CEL errors on an out-of-range index or missing map key, so
   `l[i]` / `m['k']` translate to `(l[i]?).get h` under a pending
-  `(l[i]?).isSome` guard. Dynamic integer map keys can cross signedness
-  when the value fits the protobuf key type. Negative keys on unsigned maps
-  and keys outside the stored width take the same error path as missing keys.
+  `(l[i]?).isSome` guard. Dynamic unsigned and double list indices must
+  convert losslessly to signed 64-bit positions. Integer-keyed maps accept
+  dynamic signed, unsigned and double keys that convert losslessly to the
+  protobuf key type. The lookup checks a double's exact value before narrowing
+  it, so integer keys above 2^53 stay distinct. Fractional and out-of-range
+  keys take the same error path as missing keys.
   Separate guards track successful true and false evaluation. Negation swaps
   those predicates. Boolean equality requires two successful values, and
   conditionals evaluate only the selected branch. Index proofs inside
@@ -503,9 +513,15 @@ defined result for every selected element, even if only the size is read.
   Lean compares `x.toFloat` with `Float.ofBits 0x3ff199999999999a` under
   a `Cel.floatOrderOk` guard. Widening a `Float32` to `Float` is exact and
   preserves CEL's comparison against the double literal. Standard `float.*`
-  rule bounds come from the descriptor as exact `Float32` values.
+  rule bounds come from the descriptor as exact `Float32` values. The
+  generator emits bit patterns for floating bounds, including infinities and NaN.
   `Cel.toString` formats floats through `Cel.Decimal.formatFloat`, which
-  produces a shortest round-tripping decimal for finite values.
+  produces a shortest round-tripping decimal for finite values. String
+  conversion with `double` accepts decimal and hexadecimal input. Malformed
+  input and overflow produce a CEL evaluation error. Lean's binary64
+  model has one quiet NaN (`0x7ff8000000000000`). Source literal
+  interpretation, string conversion and negation use that representation
+  while preserving signed zeros and infinities.
 
 ### Checked CEL fragment
 
@@ -552,6 +568,12 @@ parameters. No contract asserts agreement
 for an entire rule. Proof modules are imported at the meta stage by generated
 runtime modules.
 
+`Cel.Source.Compiler.floating_nonvacuous` constructs a joint witness for
+the floating-point contracts without hypotheses. The kernel checks that
+Lean's binary64 model satisfies the exact-ratio comparisons and guarded
+integer conversions. `Cel.Source.Compiler.floating_contracts` also lets a
+caller install this interpretation while retaining its other native operations.
+
 Standard timestamp and duration bounds compare total nanoseconds. Their
 schema correspondence applies to the native observations in the theorem;
 it does not supply a global well-formedness assumption for WKT values.
@@ -588,14 +610,25 @@ correctness.
 - Field rules apply to `this` = the field value: whole array/map for
   repeated/map fields, the unwrapped value for explicit-presence fields
   (checked only when present, matching protovalidate).
+  Repeated validated messages expose their base view to CEL. This restores
+  presence information for required fields during iteration and indexing.
+- Validated fields that would collide with a generated declaration get a
+  fresh name, for example `field_validate` for a protobuf field named
+  `validate`. The base field and CEL paths keep the original name.
 - Message rules may reference sibling fields (`this.f`) and nested paths
   with CEL's value semantics. Optional heads use generated base-value views;
   nested paths use descriptor-derived storage matches and presence guards.
   Missing message ancestors yield the terminal field's protobuf default.
+  Field rules, comprehension variables and indexed elements use the same
+  scalar defaults and preserve the separate presence test for `has`.
   `this.tracking` over an optional scalar reads as `(tracking.getD "")`. Refined plain
   fields become `f.val`, so the Prop states exactly what the structure
-  carries. `has(this.f)` follows CEL's proto presence semantics per field: `isSome` for explicit presence, non-default for implicit scalars
-  (`!f.isEmpty`, `f != 0`, non-zero enum number), non-empty for repeated/map,
+  carries. For implicit `float` and `double` fields, `has(this.f)` tests
+  `f.toBits != 0`. Negative zero is present and positive zero is absent.
+  The numeric checks for `required` and `IGNORE_IF_ZERO_VALUE` treat both
+  signs as zero. Other presence tests use `isSome` for explicit presence,
+  non-default for other implicit scalars (`!f.isEmpty`, `f != 0`, non-zero
+  enum number), non-empty for repeated/map,
   a case test (`o.any (· matches .member _)`, or `o matches .member _` for
   required oneofs) for oneof members, and `true` for `required` fields —
   so a message rule like `has(this.refund_iban) ? has(this.iban) : true`
@@ -625,6 +658,12 @@ correctness.
   `proto_deps` on the base `lean_proto_library`): message fields typed by
   another target's protos use that target's validated variants, and
   violations surface through the embed. Map values always keep base types.
+  Each consumer emits local observations and `Reflect` instances for base-only
+  types, including those reached through an imported validator. Multiple
+  paths to the same type share one local instance.
+  Bazel passes the declaring module's schema proof parameters to consumers,
+  including those that also import a validated variant of that base type.
+  An imported child that requires validation must have a `valid_deps` entry.
 - Singular message fields with their own CEL rules refine the *base* message
   type (their CEL inspects base fields); element-wise validation composes
   automatically only for repeated-message fields.
@@ -660,45 +699,60 @@ is worth being exact about their reach.
 
 1. `celtolean.RegexAccepted` (a hand-written Go port of the Lean engine's
    grammar) must accept it, and Go's RE2 (`regexp.Compile`) must accept it —
-   a source-located generation error otherwise. The port is deliberately
-   *stricter* where RE2 and the Lean parser would silently diverge (POSIX
-   named classes, octal escapes, `[]-a]`).
-2. The generated Lean file carries `#guard Cel.Regex.accepts "<pattern>"`.
-   Lean evaluates it while elaborating the module, so if the Go gate accepted
-   a pattern the Lean parser rejects, the build fails. This is what rules out
-   the match-nothing fallback (and with it the unsoundness of
-   `!this.matches(p)` degenerating to `true`).
-3. A **differential battery** per pattern: probe strings walked out of the
-   pattern's own RE2 syntax tree (the first and the last alternative, the
-   minimum and one extra repetition, class representatives) plus
-   perturbations of those, each labelled
-   by Go's RE2 engine — the reference `matches` semantics — and emitted as
-   `#guard Cel.regexMatch "<probe>" "<pattern>"` /
-   `#guard !(Cel.regexMatch …)`. Lean re-decides every one at elaboration
-   time, so a *language-level* disagreement between RE2 and the Lean engine on
-   an emitted probe fails the build. Up to 10 probes per pattern; the same
-   batteries are emitted for the `Test/cel_corpus.tsv` rows.
+   a source-located generation error otherwise. Both subset parsers exclude
+   POSIX named classes, multi-digit octal escapes and `[]-a]`. They treat
+   malformed counts such as `x{02}` as literal text. Go 1.25.5 can factor
+   `A` and `[Aa]` together and lose the distinction between their case
+   rules. Both parsers reject alternatives that could mix those literals,
+   including after a common prefix or inside a fixed repeat. This check
+   conservatively treats two-character classes containing non-ASCII
+   characters as possible case pairs. The subset allows repetition bounds
+   up to 512. Both engines limit the nested count product and
+   syntax-tree height to 1000. Captures add one level, while grouping
+   with `(?:…)` is transparent. Near the height limit both subset parsers
+   reserve room for prefix factoring after Go merges character classes
+   and flattens alternatives. They can reject a pattern that Go optimizes
+   to a shallower tree. Both subset parsers bound Go 1.25.5's cumulative
+   rune charges at 33,554,432. Pushing a literal or character class again
+   when closing a group counts its rune slice again. Repetition counts
+   do not multiply this charge. Both parsers also apply Go's
+   3,355,443-instruction limit before prefix factoring and class merging.
+   They count repeated copies and optional branches, and check each
+   subexpression even if an enclosing `{0}` discards it. They reserve
+   space for sizes Go can retain when reusing nodes during prefix
+   factoring and literal rewrites. These conservative checks can reject
+   patterns that Go accepts.
+2. Each generated `#guard` binds the pattern once and checks
+   `Cel.Regex.accepts`. This prevents a parser failure from turning
+   `!this.matches(p)` into an unconditional success.
+3. The same guard compares `Cel.regexMatch` with Go's `regexp.MatchString`
+   on up to 16 probes. The generator walks the pattern's RE2 syntax tree,
+   combines compatible branches across anchors, samples repetition counts
+   and character classes, then adds perturbations as space permits. The
+   walk samples both forms of folded literals and skips classes containing
+   only Unicode surrogates. Every probe, including the first matching
+   witness, is limited to 96 UTF-8 bytes. The entire battery has a budget
+   of 4,194,304 estimated program instructions times input positions,
+   counting the initial position of each probe. For some patterns only
+   negative probes fit.
+   The `Test/cel_corpus.tsv` rows use the same guards.
 
-**Not enforced — do not read more into the guards than this.**
+`//Test:semantic_corpus_test` also compares Lean compilation and matching
+directly with Go's `regexp.Compile` and the resulting matchers. It includes
+rejected expressions, such as 1000 nested captures, that cannot pass through
+the generator's literal gate.
 
-- The batteries are **differential testing, not equivalence**: agreement on
-  finitely many probe strings does not prove `Cel.Regex` and RE2 accept the
-  same language for that pattern, let alone in general. There is no
-  equivalence theorem and none is claimed; the Go side is not formalized.
-- `#guard` is *kernel evaluation of a closed Bool*, not a proof carried in any
-  theorem's axiom closure. A generated `validate_sound` does not depend on it.
-- Dynamic patterns (`this.matches(this.other)`) are rejected by generation:
-  the generator cannot establish that their runtime value belongs to the
-  supported subset, and accepting them would be unsound under negation.
-- Hand-written callers with an untrusted pattern should use
-  `Cel.regexMatchChecked`, which reports parser failure separately;
-  `Cel.regexMatch` retains its generated-predicate `Bool` interface and maps an
-  invalid pattern to `false` only after the generator has established the
-  literal-pattern precondition.
-- The Go gate being stricter than the Lean parser is unchecked (and harmless:
-  it only rejects patterns the engine could have handled). Only the other
-  direction — Go accepts, Lean rejects — is unsound, and that is exactly what
-  guard 2 catches.
+**Scope of the checks**
+
+- Agreement on a finite sample cannot establish language equivalence.
+  Go's engine is outside the formal model. The guards run at elaboration
+  time and do not enter the axiom closure of `validate_sound`.
+- The generator rejects dynamic patterns such as `this.matches(this.other)`.
+  Hand-written callers with an untrusted pattern should use
+  `Cel.regexMatchChecked` to distinguish parser failure from a failed match.
+- `Recognizers.compileRegex` assumes the backend successfully compiles each
+  admitted pattern and agrees on every input. A native compilation failure
+  produces a CEL error, including under negation.
 
 ### Official conformance: the supported slice
 

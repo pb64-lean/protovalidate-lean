@@ -2,12 +2,27 @@
 """Cross-target dependency for the shipping example: a validated Money type
 consumed by //examples/shipping via proto_deps/valid_deps."""
 
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@rules_lean//lean:defs.bzl", "lean_assurance_test")
 load("@rules_lean_grpc//:defs.bzl", "lean_proto_library")
 load("//protovalidate:defs.bzl", "lean_protovalidate_library")
 
 package(default_visibility = ["//visibility:public"])
+
+_ASSURANCE_NATIVE_TARGETS = [
+    "@http2-lean+//native:lean_runtime_headers",
+    "@http2-lean+//native:posix_ffi",
+    "@rules_lean_grpc+//Zlib:lean_runtime_headers",
+    "@rules_lean_grpc+//Zlib:zlib_shim",
+    "@tls13-lean++_repo_rules+bearssl//:aes_gcm",
+    "@tls13-lean++_repo_rules+fiat_crypto//:fiat_nist",
+    "@tls13-lean++_repo_rules+hacl//:hacl",
+    "@tls13-lean++_repo_rules+mlkem_native//:mlkem768",
+    "@tls13-lean+//HaclStar:hacl_shim",
+    "@tls13-lean+//HaclStar:lean_runtime_headers",
+    "@zlib+//:z",
+]
 
 proto_library(
     name = "money_proto",
@@ -38,19 +53,7 @@ lean_assurance_test(
     ],
     expected_extern_declarations = {},
     expected_implemented_by = {},
-    expected_native_targets = [
-        "@http2-lean+//native:lean_runtime_headers",
-        "@http2-lean+//native:posix_ffi",
-        "@rules_lean_grpc+//Zlib:lean_runtime_headers",
-        "@rules_lean_grpc+//Zlib:zlib_shim",
-        "@tls13-lean++_repo_rules+bearssl//:aes_gcm",
-        "@tls13-lean++_repo_rules+fiat_crypto//:fiat_nist",
-        "@tls13-lean++_repo_rules+hacl//:hacl",
-        "@tls13-lean++_repo_rules+mlkem_native//:mlkem768",
-        "@tls13-lean+//HaclStar:hacl_shim",
-        "@tls13-lean+//HaclStar:lean_runtime_headers",
-        "@zlib+//:z",
-    ],
+    expected_native_targets = _ASSURANCE_NATIVE_TARGETS,
     expected_opaque_constants = [],
     expected_partial_definitions = [],
     expected_unsafe_constants = [],
@@ -86,4 +89,182 @@ lean_assurance_test(
         "Zlib",
     ],
     deps = [":money_valid"],
+)
+
+proto_library(
+    name = "location_proto",
+    srcs = ["location.proto"],
+)
+
+lean_proto_library(
+    name = "location_lean",
+    proto = ":location_proto",
+)
+
+lean_protovalidate_library(
+    name = "location_valid",
+    lean_proto = ":location_lean",
+    proto = ":location_proto",
+)
+
+proto_library(
+    name = "waypoint_proto",
+    srcs = ["waypoint.proto"],
+    deps = [
+        ":location_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_proto_library(
+    name = "waypoint_lean",
+    proto = ":waypoint_proto",
+    proto_deps = [":location_lean"],
+)
+
+# Location is intentionally a base-only import here.
+lean_protovalidate_library(
+    name = "waypoint_valid",
+    lean_proto = ":waypoint_lean",
+    proto = ":waypoint_proto",
+)
+
+proto_library(
+    name = "route_proto",
+    srcs = ["route.proto"],
+    deps = [
+        ":location_proto",
+        ":waypoint_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_proto_library(
+    name = "route_lean",
+    proto = ":route_proto",
+    proto_deps = [
+        ":location_lean",
+        ":waypoint_lean",
+    ],
+)
+
+lean_protovalidate_library(
+    name = "route_valid",
+    lean_proto = ":route_lean",
+    proto = ":route_proto",
+    valid_deps = [
+        ":location_valid",
+        ":waypoint_valid",
+    ],
+)
+
+# Route must supply Waypoint's own imported SchemaDefaults in addition to
+# the separate LocationValid instance required by its destination field.
+lean_assurance_test(
+    name = "route_valid_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = _ASSURANCE_NATIVE_TARGETS,
+    expected_opaque_constants = [],
+    expected_partial_definitions = [],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "LocationValid.location",
+        "RouteValid.route",
+        "WaypointValid.waypoint",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "common.v1.Valid.Waypoint.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [WaypointValid.waypoint.Imported.common.v1.Location.SchemaDefaults native] (base : common.v1.Waypoint), common.v1.Valid.Waypoint.ValidPred base ↔ common.v1.Valid.Waypoint.schemaRules.Accepts native (common.v1.Valid.Waypoint.schemaValue base)",
+        "common.v1.Valid.Route.schema_preserves": "∀ (native : Cel.Source.Primitives.Native) [WaypointValid.waypoint.Imported.common.v1.Location.SchemaDefaults native] [common.v1.Valid.Location.SchemaDefaults native] (base : common.v1.Route), common.v1.Valid.Route.ValidPred base ↔ common.v1.Valid.Route.schemaRules.Accepts native (common.v1.Valid.Route.schemaValue base)",
+    },
+    principal_theorems = [
+        "common.v1.Valid.Waypoint.schema_preserves",
+        "common.v1.Valid.Route.schema_preserves",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Grpc",
+        "HaclStar",
+        "Http2",
+        "LocationLean",
+        "Protobuf",
+        "Protovalidate",
+        "RouteLean",
+        "TLS13",
+        "Tls",
+        "WaypointLean",
+        "Zlib",
+    ],
+    deps = [":route_valid"],
+)
+
+# Only pickup.proto imports location.proto directly. DeliveryValid.delivery
+# needs LocationValid.location through its local observation of Address.
+proto_library(
+    name = "delivery_proto",
+    srcs = [
+        "delivery.proto",
+        "pickup.proto",
+    ],
+    deps = [
+        ":location_proto",
+        ":waypoint_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_proto_library(
+    name = "delivery_lean",
+    proto = ":delivery_proto",
+    proto_deps = [
+        ":location_lean",
+        ":waypoint_lean",
+    ],
+)
+
+lean_protovalidate_library(
+    name = "delivery_valid",
+    lean_proto = ":delivery_lean",
+    proto = ":delivery_proto",
+    valid_deps = [":location_valid"],
+)
+
+build_test(
+    name = "delivery_valid_test",
+    targets = [":delivery_valid"],
+)
+
+# The certificate for Stops.items needs Reflect (Array Location) even
+# though Itinerary imports only the validator for the intermediate type.
+proto_library(
+    name = "itinerary_proto",
+    srcs = ["itinerary.proto"],
+    deps = [
+        ":waypoint_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_proto_library(
+    name = "itinerary_lean",
+    proto = ":itinerary_proto",
+    proto_deps = [":waypoint_lean"],
+)
+
+lean_protovalidate_library(
+    name = "itinerary_valid",
+    lean_proto = ":itinerary_lean",
+    proto = ":itinerary_proto",
+    valid_deps = [":waypoint_valid"],
+)
+
+build_test(
+    name = "itinerary_valid_test",
+    targets = [":itinerary_valid"],
 )

@@ -86,6 +86,18 @@ instance (native : Primitives.Native) [TimeParsing native] : Unary native .durat
   run value := if Cel.durationOk value then some (Cel.duration value) else none
   correct := duration_represents native
 
+instance (native : Primitives.Native) : Binary native .equal Cel.Timestamp Cel.Timestamp Bool where
+  run a b := some (a == b)
+  correct a b := by
+    simp only [Primitives.apply, Primitives.equal, Primitives.depth, reflect, Reflect.reflect]
+    exact RepresentsValue.some (a == b)
+
+instance (native : Primitives.Native) : Binary native .equal Cel.Duration Cel.Duration Bool where
+  run a b := some (a == b)
+  correct a b := by
+    simp only [Primitives.apply, Primitives.equal, Primitives.depth, reflect, Reflect.reflect]
+    exact RepresentsValue.some (a == b)
+
 instance (native : Primitives.Native) : Binary native .less Cel.Timestamp Cel.Timestamp Bool where
   run a b := some (decide (a < b))
   correct a b := by

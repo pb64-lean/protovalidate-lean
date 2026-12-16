@@ -15,6 +15,40 @@ import (
 // guillemet-quoting reserved words.
 func LeanIdent(name string) string { return leanIdent(name) }
 
+// Match Protobuf/Codegen/Model.lean's sanitizeFieldName for ordinary fields
+// and oneof members. The generator retains the original oneof group name.
+func protoFieldName(name string) string {
+	switch name {
+	case "toMessage", "fromMessage", "fromMessage?", "builder", "merge", "decoder?", "decoder_rep",
+		"decoder_rep_packed", "Default.Value", "Unknown.Fields", "encode", "decode":
+		return name + "_"
+	}
+	return name
+}
+
+// ProtoFieldIdent renders a base protobuf projection or oneof constructor.
+func ProtoFieldIdent(name string) string {
+	return protoIdent(protoFieldName(name))
+}
+
+// ProtoEnumIdent mirrors sanitizeEnumValueName in Protobuf/Codegen/Model.lean.
+// Enum helpers reserve a different set of names from message helpers.
+func ProtoEnumIdent(name string) string {
+	switch name {
+	case "toInt32", "fromInt32", "builder", "decoder?", "decoder_rep", "decoder_rep_packed",
+		"Default.Value", "Unknown.Value":
+		name += "_"
+	}
+	return protoIdent(name)
+}
+
+func protoIdent(name string) string {
+	if strings.ContainsAny(name, ".?") || strings.Trim(name, "_") == "" {
+		return "«" + name + "»"
+	}
+	return leanIdent(name)
+}
+
 // LeanString renders s as a Lean string literal.
 func LeanString(s string) string { return leanString(s) }
 

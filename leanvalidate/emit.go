@@ -2,6 +2,8 @@ package leanvalidate
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -66,6 +68,8 @@ type fieldPlan struct {
 	predBinder string
 }
 
+func (p *fieldPlan) baseName() string { return celtolean.ProtoFieldIdent(p.protoName) }
+
 func (p *fieldPlan) constrained() bool { return len(p.rules) > 0 }
 
 // unwrapped reports whether an Option-shaped field is unwrapped by required.
@@ -91,6 +95,8 @@ type oneofPlan struct {
 	mainConj     string
 	predBinder   string
 }
+
+func (op *oneofPlan) baseName() string { return celtolean.LeanIdent(op.protoName) }
 
 type oneofMember struct {
 	// plan is a synthetic per-member field plan (members are always singular,
@@ -141,14 +147,18 @@ type fileGen struct {
 	// covered additionally includes cross-target dependency files whose
 	// validated types can be referenced.
 	covered map[string]bool
-	notes   map[string]bool
+	// Direct proto imports plus validated modules used by observations.
+	imports map[string]bool
+	// Module-specific namespace for observations of base-only imports.
+	importedObservations string
+	notes                map[string]bool
 	// regexes collects the literal patterns of every translated rule; each
-	// gets a compile-time `#guard Cel.Regex.accepts` in the generated file.
+	// gets a compile-time `Cel.Regex.accepts` check in the generated file.
 	regexes map[string]bool
 }
 
 func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[protoreflect.FullName]*msgInfo,
-	targets, covered map[string]bool, principal *protogen.Message) error {
+	targets, covered map[string]bool, principal *protogen.Message, module DepModule) error {
 	fg := &fileGen{cfg: cfg, msgs: msgs, targets: targets, covered: covered, notes: map[string]bool{}, regexes: map[string]bool{}}
 	services, err := planAuthorizedServices(f, cfg, msgs, covered, principal)
 	if err != nil {
@@ -192,13 +202,19 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 	}
 
 	body := &strings.Builder{}
-	if err := fg.emitSchemaObservations(body, f); err != nil {
+	fg.imports = map[string]bool{}
+	direct := f.Desc.Imports()
+	for i := 0; i < direct.Len(); i++ {
+		fg.imports[direct.Get(i).Path()] = true
+	}
+	if err := fg.emitSchemaObservations(body, f, module.BaseOnly); err != nil {
 		return err
 	}
 	for _, mi := range order {
 		if err := fg.emitMessage(body, mi); err != nil {
 			return fmt.Errorf("message %s: %w", mi.msg.Desc.FullName(), err)
 		}
+		module.Proofs[string(mi.msg.Desc.FullName())] = *mi.proof
 	}
 	if err := fg.emitAuthorizedServices(body, services, principal); err != nil {
 		return err
@@ -237,17 +253,18 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 	}
 	out.P("public import ", protoModule(cfg.BasePrefix, f.Desc.Path()))
 	out.P("public meta import ", protoModule(cfg.BasePrefix, f.Desc.Path()))
-	imports := f.Desc.Imports()
-	for i := 0; i < imports.Len(); i++ {
-		dep := imports.Get(i)
-		if targets[dep.Path()] {
-			out.P("public import ", protoModule(cfg.BasePrefix, dep.Path()))
-			out.P("public meta import ", protoModule(cfg.BasePrefix, dep.Path()))
-			out.P("public import ", protoModule(cfg.Prefix, dep.Path()))
-		} else if dm, ok := cfg.DepModules[dep.Path()]; ok {
-			out.P("public import ", protoModule(dm.Base, dep.Path()))
-			out.P("public meta import ", protoModule(dm.Base, dep.Path()))
-			out.P("public import ", protoModule(dm.Valid, dep.Path()))
+	delete(fg.imports, f.Desc.Path())
+	for _, path := range slices.Sorted(maps.Keys(fg.imports)) {
+		dep, ok := cfg.DepModules[path]
+		if targets[path] {
+			dep = DepModule{Base: cfg.BasePrefix, Valid: cfg.Prefix}
+		} else if !ok {
+			continue
+		}
+		out.P("public import ", protoModule(dep.Base, path))
+		out.P("public meta import ", protoModule(dep.Base, path))
+		if dep.Valid != "" {
+			out.P("public import ", protoModule(dep.Valid, path))
 		}
 	}
 	out.P()
@@ -263,7 +280,7 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 		out.P("-- nothing at runtime, which is unsound under negation. A failing guard")
 		out.P("-- means the generator's Go-side gate and the Lean engine disagree.")
 		out.P("--")
-		out.P("-- Below each acceptance guard, a differential battery: probe strings walked")
+		out.P("-- Each guard includes a differential battery: probe strings walked")
 		out.P("-- out of the pattern's own RE2 syntax tree and labelled by Go's RE2 engine")
 		out.P("-- (the reference `matches` semantics). The Lean engine re-decides every one")
 		out.P("-- at elaboration time, so a language-level disagreement on this pattern")
@@ -275,10 +292,7 @@ func generateFile(gen *protogen.Plugin, f *protogen.File, cfg Config, msgs map[p
 		}
 		sort.Strings(regexes)
 		for _, re := range regexes {
-			out.P("#guard Cel.Regex.accepts ", celtolean.LeanString(re))
-			for _, pr := range celtolean.RegexProbes(re) {
-				out.P(regexProbeGuard(re, pr))
-			}
+			out.P(celtolean.RegexGuard(re))
 		}
 		out.P()
 	}
@@ -320,16 +334,6 @@ func (fg *fileGen) translate(cel string, opts celtolean.Options) (*celtolean.Res
 	return res, nil
 }
 
-// regexProbeGuard renders one differential probe as a compile-time `#guard`:
-// the Lean engine must answer exactly what Go's RE2 engine answered.
-func regexProbeGuard(pattern string, pr celtolean.RegexProbe) string {
-	call := "Cel.regexMatch " + celtolean.LeanString(pr.Input) + " " + celtolean.LeanString(pattern)
-	if pr.Match {
-		return "#guard " + call
-	}
-	return "#guard !(" + call + ")"
-}
-
 // violationLit renders a Protovalidate.Violation structure literal.
 func violationLit(fieldPath, id, message string) string {
 	return "{ fieldPath := " + celtolean.LeanString(fieldPath) +
@@ -337,12 +341,24 @@ func violationLit(fieldPath, id, message string) string {
 		", message := " + celtolean.LeanString(message) + " }"
 }
 
-func ruleViolationLit(fieldPath string, r loweredRule) string {
+func (fg *fileGen) ruleViolationLit(fieldPath, subject string, r loweredRule) (string, error) {
 	msg := r.message
 	if msg == "" {
 		msg = r.cel
 	}
-	return violationLit(fieldPath, r.id, msg)
+	ordinary := violationLit(fieldPath, r.id, msg)
+	if r.emptyID != "" {
+		empty := subject + ".isEmpty"
+		if r.emptyFailure != nil {
+			var err error
+			empty, err = r.emptyFailure(fg, subject)
+			if err != nil {
+				return "", err
+			}
+		}
+		return "(if " + empty + " then " + violationLit(fieldPath, r.emptyID, "value is empty") + " else " + ordinary + ")", nil
+	}
+	return ordinary, nil
 }
 
 // maxChainRules is the size of the reserved h0…hN hypothesis-name pool that
@@ -433,6 +449,16 @@ func requiredRule(p *fieldPlan) loweredRule {
 	}
 }
 
+// CEL reads protobuf storage. A validated element may have unwrapped
+// required fields, refined payloads or validated oneofs. Convert it back at
+// the array boundary so binders and indexing both see the original layout.
+func (p *fieldPlan) ruleSubject(subject string) string {
+	if p.shape == shapeList && p.nested != nil {
+		return "(" + subject + ".map " + validQualified(p.nested.msg) + ".toBase)"
+	}
+	return subject
+}
+
 // renderProps renders every rule of a field against a subject, parenthesized
 // for conjunction, with the zero-escape disjunct applied when ignoreZero.
 func (fg *fileGen) renderProps(p *fieldPlan, subject string) (string, error) {
@@ -485,7 +511,11 @@ func (fg *fileGen) decisionChain(w *strings.Builder, indent string, p *fieldPlan
 		} else {
 			neg = hyp + " " + andPath(conjOf(hcName), i, n)
 		}
-		errs = append(errs, ".fail (fun "+hcName+" => "+neg+") "+ruleViolationLit(fieldPath, r))
+		violation, err := fg.ruleViolationLit(fieldPath, subject, r)
+		if err != nil {
+			return fmt.Errorf("field %s: %w", p.protoName, err)
+		}
+		errs = append(errs, ".fail (fun "+hcName+" => "+neg+") "+violation)
 	}
 	proof := "⟨" + strings.Join(hyps, ", ") + "⟩"
 	if n == 1 {
@@ -508,6 +538,20 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 
 	// Names already claimed by struct fields/oneofs (locals in validate).
 	taken := map[string]bool{}
+	for _, child := range m.Messages {
+		taken[string(child.Desc.Name())] = true
+	}
+	for _, field := range m.Fields {
+		if field.Oneof == nil || field.Oneof.Desc.IsSynthetic() {
+			taken[string(field.Desc.Name())] = true
+		}
+	}
+	for _, o := range m.Oneofs {
+		if !o.Desc.IsSynthetic() {
+			taken[string(o.Desc.Name())] = true
+			taken[string(o.Desc.Name())+"_Type"] = true
+		}
+	}
 	// Identifiers used inside any of the message's rules: binders must dodge
 	// them so translations cannot capture.
 	ruleIdents := map[string]bool{}
@@ -529,12 +573,11 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		p := &fieldPlan{
 			f:          fd,
 			protoName:  string(fd.Desc.Name()),
-			leanName:   celtolean.LeanIdent(string(fd.Desc.Name())),
+			leanName:   validatedMember(string(fd.Desc.Name()), taken),
 			rules:      set.rules,
 			required:   set.required,
 			ignoreZero: set.ignoreZero,
 		}
-		taken[p.protoName] = true
 		addIdents(p.rules)
 		switch {
 		case fd.Desc.IsMap():
@@ -626,7 +669,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			continue
 		}
 		p.subBinder = freshTaken("x", ruleIdents)
-		props, err := fg.renderProps(p, p.subBinder)
+		props, err := fg.renderProps(p, p.ruleSubject(p.subBinder))
 		if err != nil {
 			return err
 		}
@@ -669,11 +712,10 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			continue
 		}
 		name := string(o.Desc.Name())
-		taken[name] = true
 		op := &oneofPlan{
 			o:         o,
 			protoName: name,
-			leanName:  celtolean.LeanIdent(name),
+			leanName:  validatedMember(name, taken),
 			required:  oneofRequired(o),
 			baseSum:   base + "." + celtolean.LeanIdent(name+"_Type"),
 			sumLocal:  local + "." + celtolean.LeanIdent(name+"_Type"),
@@ -688,7 +730,6 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			p := &fieldPlan{
 				f:          fd,
 				protoName:  string(fd.Desc.Name()),
-				leanName:   celtolean.LeanIdent(string(fd.Desc.Name())),
 				shape:      shapePlain,
 				rules:      set.rules,
 				ignoreZero: set.ignoreZero,
@@ -723,6 +764,11 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			}
 		}
 		for _, mem := range op.members {
+			if op.constrained {
+				mem.plan.leanName = validatedMember(mem.plan.protoName, memberNames)
+			} else {
+				mem.plan.leanName = mem.plan.baseName()
+			}
 			mem.accName = celtolean.LeanIdent(uniqueName(mem.plan.protoName+"_or_default", memberNames))
 		}
 		inner := op.baseSum
@@ -804,7 +850,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			return fmt.Errorf("message rule %q: %w", r.GetId(), err)
 		}
 		props = append(props, &propPlan{
-			name: uniqueName(sanitizeRuleID(r.GetId(), i), taken),
+			name: messageRuleName(r.GetId(), i, taken),
 			text: res.Lean,
 			rule: r,
 		})
@@ -826,7 +872,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	binderTaken["h_z"] = true
 	bName := uniqueName("b", binderTaken)
 	for _, pr := range props {
-		pr.hyp = uniqueName("h_"+pr.name, binderTaken)
+		pr.hyp = uniqueName("h_"+strings.Trim(pr.name, "«»"), binderTaken)
 	}
 	hName := uniqueName("h", binderTaken)
 	hcName := uniqueName("hc", binderTaken)
@@ -839,19 +885,19 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	// are reused verbatim, presence/element conjuncts get suffixed names.
 	predTaken := map[string]bool{}
 	for _, p := range fields {
-		predTaken[p.leanName] = true
+		predTaken[strings.Trim(p.leanName, "«»")] = true
 	}
 	for _, op := range oneofs {
-		predTaken[op.leanName] = true
+		predTaken[strings.Trim(op.leanName, "«»")] = true
 	}
 	for _, pr := range props {
-		predTaken[pr.name] = true
+		predTaken[strings.Trim(pr.name, "«»")] = true
 	}
 	conjOrder := []string{} // ValidPred field order
 	bindOf := map[string]string{}
 	addConj := func(name string) string {
 		conjOrder = append(conjOrder, name)
-		bindOf[name] = uniqueName("h_"+name, binderTaken)
+		bindOf[name] = uniqueName("h_"+strings.Trim(name, "«»"), binderTaken)
 		return name
 	}
 	for _, p := range fields {
@@ -899,7 +945,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	checkRef := func(n string) string { return bindOf[n] }
 
 	// Per-field ofPred construction and CEL views over the constructed value.
-	fieldAccess := func(p *fieldPlan) string { return bName + "." + p.leanName }
+	fieldAccess := func(p *fieldPlan) string { return bName + "." + p.baseName() }
 	fieldConstr := func(p *fieldPlan, ref refFn) string {
 		access := fieldAccess(p)
 		vq := ""
@@ -931,7 +977,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			return access
 		}
 	}
-	oneofAccess := func(op *oneofPlan) string { return bName + "." + op.leanName }
+	oneofAccess := func(op *oneofPlan) string { return bName + "." + op.baseName() }
 	oneofConstr := func(op *oneofPlan, ref refFn) string {
 		access := oneofAccess(op)
 		switch {
@@ -1064,7 +1110,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			if p.nested != nil && p.shape == shapeList {
 				subject = "(" + runtimeNS + ".mapArray " + access + " " + validQualified(p.nested.msg) + ".ofPred " + ref(p.elemsConj) + ")"
 			}
-			return fg.renderProps(p, subject)
+			return fg.renderProps(p, p.ruleSubject(subject))
 		case p.shape == shapeOption && p.constrained():
 			propsText, err := fg.renderProps(p, p.predBinder)
 			if err != nil {
@@ -1113,7 +1159,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		}
 		body := "(" + p.leanName + ".map Subtype.val).getD " + p.defaultText()
 		if !p.constrained() {
-			body = "(" + p.leanName + ".map " + validQualified(p.nested.msg) + ".toBase).getD default"
+			body = "(" + p.leanName + ".map " + validQualified(p.nested.msg) + ".toBase).getD " + p.defaultText()
 		}
 		fmt.Fprintf(w, "/-- CEL value view for `%s`: the base-typed value when set, its zero value otherwise. -/\n",
 			p.protoName)
@@ -1125,7 +1171,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	ruleDocs := func(p *fieldPlan) string {
 		docs := make([]string, 0, len(p.rules))
 		for _, r := range p.rules {
-			d := r.id
+			d := docText(r.id)
 			if r.cel != "" {
 				d = fmt.Sprintf("`%s` (%s)", docText(r.cel), docText(r.id))
 			}
@@ -1254,7 +1300,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 			conjOf := func(hc string) string { return hc }
 			w.WriteString("    (")
 			chain := &strings.Builder{}
-			if err := fg.decisionChain(chain, "", p, subject, p.protoName, okOf, conjOf, hcName); err != nil {
+			if err := fg.decisionChain(chain, "", p, p.ruleSubject(subject), p.protoName, okOf, conjOf, hcName); err != nil {
 				return err
 			}
 			w.WriteString(indentBlock(chain.String(), "     ") + ")\n")
@@ -1383,16 +1429,22 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	for _, n := range conjOrder {
 		finalProof = append(finalProof, bindOf[n])
 	}
-	// ValidPred is a structure: the anonymous constructor is required even for
-	// a single conjunct (a bare proof term would not coerce).
-	finalOk := ".ok ⟨" + strings.Join(finalProof, ", ") + "⟩"
+	// Defer the constructor until the nested matches in the preceding
+	// propositions have elaborated. Eager unification can unfold entire
+	// message projections while their types still contain metavariables.
+	finalOk := ".ok (by exact ⟨" + strings.Join(finalProof, ", ") + "⟩)"
+	ruleName := uniqueName("rule", binderTaken)
 	for _, pr := range props {
 		msg := pr.rule.GetMessage()
 		if msg == "" {
 			msg = pr.rule.GetExpression()
 		}
-		fmt.Fprintf(w, "  %s.Decision.step (q := %s)\n", runtimeNS, pr.checkText)
-		fmt.Fprintf(w, "    (if %s : %s then .ok %s else .fail %s %s)\n", pr.hyp, pr.checkText, pr.hyp, pr.hyp, violationLit("", pr.rule.GetId(), msg))
+		// Elaborate the proposition once, before the decision and its proof
+		// are unified. Comparing two pending projections can unfold the
+		// entire default message, especially for floating-point fields.
+		fmt.Fprintf(w, "  let %s : Prop := by exact (%s : Prop)\n", ruleName, pr.checkText)
+		fmt.Fprintf(w, "  %s.Decision.step (q := %s)\n", runtimeNS, ruleName)
+		fmt.Fprintf(w, "    (if %s : %s then .ok %s else .fail %s %s)\n", pr.hyp, ruleName, pr.hyp, pr.hyp, violationLit("", pr.rule.GetId(), msg))
 		// The projection is checked by a tactic so that it meets the rule's
 		// proposition only after every `match` inside it has been elaborated;
 		// checked eagerly, unification unfolds the still-pending proposition.
@@ -1466,7 +1518,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		case p.nested != nil:
 			expr += ".map (·.toBase)"
 		}
-		backs = append(backs, p.leanName+" := "+expr)
+		backs = append(backs, p.baseName()+" := "+expr)
 	}
 	for _, op := range oneofs {
 		expr := "v." + op.leanName
@@ -1478,7 +1530,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 		case op.constrained:
 			expr += ".map (·.toBase)"
 		}
-		backs = append(backs, op.leanName+" := "+expr)
+		backs = append(backs, op.baseName()+" := "+expr)
 	}
 	if len(backs) == 0 {
 		w.WriteString("  {}\n\n")
@@ -1510,7 +1562,7 @@ func (fg *fileGen) emitMessage(w *strings.Builder, mi *msgInfo) error {
 	if err := fg.emitSchemaCELFields(w, m, schemaFields); err != nil {
 		return err
 	}
-	if err := emitSchemaCELMessages(w, m); err != nil {
+	if err := fg.emitSchemaCELMessages(w, m); err != nil {
 		return err
 	}
 	if err := fg.emitScalarSchemaFields(w, m, schemaFields); err != nil {
@@ -1589,7 +1641,7 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 		if len(p.rules) > 0 {
 			docs := make([]string, 0, len(p.rules))
 			for _, r := range p.rules {
-				d := r.id
+				d := docText(r.id)
 				if r.cel != "" {
 					d = fmt.Sprintf("`%s` (%s)", docText(r.cel), docText(r.id))
 				}
@@ -1621,12 +1673,12 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 		p := mem.plan
 		switch {
 		case p.constrained():
-			fmt.Fprintf(w, "  | .%s %s => %s\n", p.leanName, p.subBinder, p.props[0])
+			fmt.Fprintf(w, "  | .%s %s => %s\n", p.baseName(), p.subBinder, p.props[0])
 		case mem.nested != nil:
 			binder := freshTaken("x", ruleIdents)
-			fmt.Fprintf(w, "  | .%s %s => %s.ValidPred %s\n", p.leanName, binder, validQualified(mem.nested.msg), binder)
+			fmt.Fprintf(w, "  | .%s %s => %s.ValidPred %s\n", p.baseName(), binder, validQualified(mem.nested.msg), binder)
 		default:
-			fmt.Fprintf(w, "  | .%s _ => True\n", p.leanName)
+			fmt.Fprintf(w, "  | .%s _ => True\n", p.baseName())
 		}
 	}
 	w.WriteString("\n")
@@ -1640,7 +1692,7 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 		switch {
 		case p.constrained():
 			binder := p.subBinder
-			fmt.Fprintf(w, "  | .%s %s =>\n", p.leanName, binder)
+			fmt.Fprintf(w, "  | .%s %s =>\n", p.baseName(), binder)
 			okOf := func(proof string) string { return ".ok " + wrapProof(proof) }
 			conjOf := func(hc string) string { return hc }
 			if err := fg.decisionChain(w, "    ", p, binder, p.protoName, okOf, conjOf, hcName); err != nil {
@@ -1649,9 +1701,9 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 		case mem.nested != nil:
 			binder := freshTaken("x", ruleIdents)
 			fmt.Fprintf(w, "  | .%s %s => %s.checkPred %s\n",
-				p.leanName, binder, validQualified(mem.nested.msg), binder)
+				p.baseName(), binder, validQualified(mem.nested.msg), binder)
 		default:
-			fmt.Fprintf(w, "  | .%s _ => .ok True.intro\n", p.leanName)
+			fmt.Fprintf(w, "  | .%s _ => .ok True.intro\n", p.baseName())
 		}
 	}
 	w.WriteString("\n")
@@ -1665,14 +1717,14 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 		switch {
 		case p.constrained():
 			fmt.Fprintf(w, "  | .%s %s, %s => .%s ⟨%s, %s⟩\n",
-				p.leanName, p.subBinder, hName, p.leanName, p.subBinder, hName)
+				p.baseName(), p.subBinder, hName, p.leanName, p.subBinder, hName)
 		case mem.nested != nil:
 			binder := freshTaken("x", ruleIdents)
 			fmt.Fprintf(w, "  | .%s %s, %s => .%s (%s.ofPred %s %s)\n",
-				p.leanName, binder, hName, p.leanName, validQualified(mem.nested.msg), binder, hName)
+				p.baseName(), binder, hName, p.leanName, validQualified(mem.nested.msg), binder, hName)
 		default:
 			binder := freshTaken("x", ruleIdents)
-			fmt.Fprintf(w, "  | .%s %s, _ => .%s %s\n", p.leanName, binder, p.leanName, binder)
+			fmt.Fprintf(w, "  | .%s %s, _ => .%s %s\n", p.baseName(), binder, p.leanName, binder)
 		}
 	}
 	w.WriteString("\n")
@@ -1706,11 +1758,11 @@ func (fg *fileGen) emitOneofSum(w *strings.Builder, m *protogen.Message, op *one
 		p := mem.plan
 		switch {
 		case p.constrained():
-			fmt.Fprintf(w, "  | .%s x => .%s x.val\n", p.leanName, p.leanName)
+			fmt.Fprintf(w, "  | .%s x => .%s x.val\n", p.leanName, p.baseName())
 		case mem.nested != nil:
-			fmt.Fprintf(w, "  | .%s x => .%s x.toBase\n", p.leanName, p.leanName)
+			fmt.Fprintf(w, "  | .%s x => .%s x.toBase\n", p.leanName, p.baseName())
 		default:
-			fmt.Fprintf(w, "  | .%s x => .%s x\n", p.leanName, p.leanName)
+			fmt.Fprintf(w, "  | .%s x => .%s x\n", p.leanName, p.baseName())
 		}
 	}
 	w.WriteString("\n")
@@ -1742,7 +1794,7 @@ func (p *fieldPlan) celValueText() string {
 			// type in structure-field positions.
 			return "((" + name + ".map Subtype.val).getD " + p.defaultText() + ")"
 		case p.nested != nil:
-			return "((" + name + ".map " + validQualified(p.nested.msg) + ".toBase).getD default)"
+			return "((" + name + ".map " + validQualified(p.nested.msg) + ".toBase).getD " + p.defaultText() + ")"
 		default:
 			return "(" + name + ".getD " + p.defaultText() + ")"
 		}
@@ -1751,10 +1803,7 @@ func (p *fieldPlan) celValueText() string {
 		if p.constrained() {
 			base = name + ".val"
 		}
-		if p.nested != nil {
-			return "(" + base + ".map " + validQualified(p.nested.msg) + ".toBase)"
-		}
-		return base
+		return p.ruleSubject(base)
 	default:
 		if p.constrained() {
 			return name + ".val"
@@ -1765,34 +1814,7 @@ func (p *fieldPlan) celValueText() string {
 
 // defaultText is the zero value of the field's element type.
 func (p *fieldPlan) defaultText() string {
-	if p.f.Desc.Kind() == protoreflect.MessageKind {
-		return "default"
-	}
-	return defaultValueText(p.f)
-}
-
-// defaultValueText is the Lean expression for a member type's protobuf zero
-// value (CEL's result when accessing an inactive oneof member).
-func defaultValueText(fd *protogen.Field) string {
-	switch fd.Desc.Kind() {
-	case protoreflect.StringKind:
-		return `""`
-	case protoreflect.BoolKind:
-		return "false"
-	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return "0.0"
-	case protoreflect.EnumKind:
-		if fd.Enum != nil {
-			if zero := fd.Enum.Desc.Values().ByNumber(0); zero != nil {
-				return "." + celtolean.LeanIdent(string(zero.Name()))
-			}
-		}
-		return "default"
-	case protoreflect.BytesKind, protoreflect.MessageKind, protoreflect.GroupKind:
-		return "default"
-	default:
-		return "0"
-	}
+	return descriptorDefaultText(p.f.Desc)
 }
 
 // emitOneofAccessors generates one value-or-default accessor per member,
@@ -1823,10 +1845,10 @@ func emitOneofAccessors(w *strings.Builder, op *oneofPlan) {
 			pattern = "some (." + p.leanName + " v)"
 		}
 		fmt.Fprintf(w, "/-- CEL value-or-default access for `%s`: the payload when the case is active, `%s` otherwise. -/\n",
-			p.protoName, defaultValueText(p.f))
+			p.protoName, p.defaultText())
 		fmt.Fprintf(w, "def %s.%s : %s → %s\n", home, mem.accName, argType, p.thisType)
 		fmt.Fprintf(w, "  | %s => %s\n", pattern, result)
-		fmt.Fprintf(w, "  | _ => %s\n\n", defaultValueText(p.f))
+		fmt.Fprintf(w, "  | _ => %s\n\n", p.defaultText())
 	}
 }
 
@@ -1834,28 +1856,10 @@ func emitOneofAccessors(w *strings.Builder, op *oneofPlan) {
 // given the Lean text of the field's value. Explicit-presence fields test the
 // Option; implicit-presence fields test non-default per CEL's proto semantics.
 func (p *fieldPlan) hasText(text string) string {
-	switch p.shape {
-	case shapeOption:
+	if p.shape == shapeOption {
 		return p.leanName + ".isSome"
-	case shapeList, shapeMap:
-		return "!" + text + ".isEmpty"
 	}
-	switch p.f.Desc.Kind() {
-	case protoreflect.StringKind:
-		return "!" + text + ".isEmpty"
-	case protoreflect.BytesKind:
-		return text + ".size != 0"
-	case protoreflect.BoolKind:
-		return text
-	case protoreflect.EnumKind:
-		return text + ".toInt32 != 0"
-	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return text + " != 0.0"
-	case protoreflect.MessageKind, protoreflect.GroupKind:
-		return "" // unreachable: message fields are shapeOption
-	default:
-		return text + " != 0"
-	}
+	return descriptorHasText(p.f.Desc, text)
 }
 
 func enumDesc(fd *protogen.Field) protoreflect.EnumDescriptor {

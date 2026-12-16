@@ -1,6 +1,8 @@
 import ShippingLean.inventory
+import ShippingLean.projections
 import ShippingLean.shipping
 import ShippingValid.inventory
+import ShippingValid.projections
 import ShippingValid.shipping
 import Protovalidate.Runtime
 
@@ -12,6 +14,12 @@ validated references (shipping.Order embeds catalog.Product).
 -/
 
 open catalog.v1
+
+#check Valid.P.schemaCel1_0_preserves
+#check Valid.DataBatch.schemaCel1_0_preserves
+#check Valid.Directory.schemaCelMessage_3_preserves
+#check Valid.IndexedDefaults.schema_preserves
+#check Valid.DynamicHome.schemaCelMessage_0_preserves
 
 def goodProduct : Product :=
   { sku := "widget-9", region := "us", stock := 5, price_cents := 100,
@@ -34,6 +42,107 @@ def expectId (r : Except Protovalidate.Violation α) (id : String) (label : Stri
   | .ok _ => throw (IO.userError s!"{label}: expected {id}, got ok")
 
 def main : IO Unit := do
+  let directory : Directory := {
+    owner := some { name := some "amy", left := some 0 }
+    profiles := #[{ left := some 0, right := some 0, choice := some (.code 1) }] }
+  let checked ← expectOk (Valid.Directory.validate directory) "present required zero"
+  expect (checked.profiles.val[0]?.map (·.left) == some 0) "validated child unwraps left"
+  expectId (Valid.Directory.validate { directory with profiles := #[{right := some 0}] }) "required" "missing left"
+  expectId (Valid.Directory.validate { directory with owner := some { left := some 0 } }) "owner.name" "optional name defaults to empty"
+  expectId (Valid.Directory.validate { directory with profiles := #[{left := some 0}] }) "profiles.presence" "absent right"
+  expectId (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 1 }] }) "profiles.equal" "nonzero right"
+  expectId (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 0, name := some "reserved" }] })
+    "profiles.first" "optional string from indexed message"
+  discard <| expectOk (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 0, choice := some (.alias "a") }] })
+    "present alias"
+  expectId (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 0, choice := some (.alias "bad") }] })
+    "profiles.alias" "oneof presence selects the active payload"
+  discard <| expectOk (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 0, home := none }] })
+    "indexed presence is false when the optional home is absent"
+  discard <| expectOk (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 0, home := some {} }] })
+    "indexed presence is false when only the optional city is absent"
+  expectId (Valid.Directory.validate { directory with profiles := #[{ left := some 0, right := some 0, home := some { city := some "" } }] })
+    "profiles.home" "indexed presence through an optional message"
+  let indexed : IndexedDefaults := {
+    profiles := directory.profiles
+    directories := Std.HashMap.ofList [("main", {})] }
+  discard <| expectOk (Valid.IndexedDefaults.validate indexed) "absent home, owner and inactive workplace"
+  discard <| expectOk (Valid.IndexedDefaults.validate { indexed with directories := Std.HashMap.ofList [("main", directory)] })
+    "absent home under a present owner"
+  let other : common.v1.Location := { kind := .«Unknown.Value» 7 }
+  expectId (Valid.IndexedDefaults.validate { indexed with profiles := #[] })
+    "this.profiles[0].home.kind == 0" "missing index has no default parent"
+  expectId (Valid.IndexedDefaults.validate { indexed with profiles := #[{ left := some 0, home := some other }] })
+    "this.profiles[0].home.kind == 0" "present nonzero enum"
+  expectId (Valid.IndexedDefaults.validate { indexed with directories := {} })
+    "this.directories['main'].owner.home.kind == 0" "missing key has no default parent"
+  let otherOwner : Directory := { owner := some { name := some "amy", left := some 0, home := some other } }
+  expectId (Valid.IndexedDefaults.validate { indexed with directories := Std.HashMap.ofList [("main", otherOwner)] })
+    "this.directories['main'].owner.home.kind == 0" "nonzero enum under two present parents"
+  expectId (Valid.DynamicHome.validate { profiles := #[{ left := some 0 }] })
+    "home.city" "dyn preserves absent home"
+  expectId (Valid.DynamicHome.validate { profiles := #[{ left := some 0, home := some {} }] })
+    "home.city" "dyn preserves absent city"
+  discard <| expectOk (Valid.DynamicHome.validate { profiles := #[{ left := some 0, home := some { city := some "" } }] })
+    "dyn preserves explicit presence of an empty city"
+  expectId (Valid.Directory.validate { directory with profiles := #[{
+      left := some 0
+      right := some 0
+      choice := some (.workplace { city := some "blocked" }) }] })
+    "profiles.work" "indexed optional value through a oneof message"
+  let present ← expectOk (Valid.P.validate { xs := #[{ n := -1 }] }) "indexed implicit presence"
+  expect (present.toBase.xs[0]?.map (·.n) == some (-1 : Int64)) "implicit field round trip"
+  expectId (Valid.P.validate { xs := #[{}] }) "required" "required implicit zero"
+  expectId (Valid.P.validate {}) "has(this[0].n)" "missing indexed child"
+  discard <| expectOk (Valid.DataBatch.validate { children := #[{}, { data := some .empty }] })
+    "absent and empty bytes under a default binder"
+  expectId (Valid.DataBatch.validate { children := #[{}, { data := some (ByteArray.mk #[1]) }] })
+    "this.all(default, default.data == b'')" "nonempty bytes under a default binder"
+  discard <| expectOk (Valid.ActiveRules.validate { count := 1, email := "!", labels := #[""] }) "ignored rules"
+  expectId (Valid.ActiveRules.validate {}) "int64.gt" "active rule"
+  discard <| expectOk (Valid.RuleNames.validate { text := "\u0008\u0001\u007f" }) "control characters"
+  let named ← expectOk (Valid.RuleNames.validate { text := "\u0008\u0001\u007f", validate := "valid", scores := #[1] })
+    "validate field and forall binder"
+  expect (named.field_validate.val == "valid" && named.toBase.validate == "valid") "validate field round trip"
+  expectId (Valid.RuleNames.validate { text := "\u0008\u0001\u007f", validate := "reserved" }) "validate" "validate rule"
+  expectId (Valid.RuleNames.validate { text := "\u0008\u0001\u007f", scores := #[0] }) "scores.positive" "forall binder"
+  let reserved : ReservedFields := {
+    encode_ := "write", decode_ := some "read", toMessage_ := "to", fromMessage_ := "from",
+    builder_ := #["build"], merge_ := "merge", choice := some (.decoder_rep_packed_ "packed") }
+  let codecs ← expectOk (Valid.ReservedFields.validate reserved) "protobuf helper names"
+  expect (codecs.encode.val == "write" && codecs.toBase.encode_ == "write" &&
+    codecs.toBase.decode_ == some "read" && codecs.toBase.builder_ == #["build"])
+    "reserved field round trip"
+  expect (codecs.toBase.choice matches some (.decoder_rep_packed_ "packed")) "reserved oneof constructor"
+  expectId (Valid.ReservedFields.validate {}) "string.min_len" "empty encode field"
+  expectId (Valid.ReservedFields.validate { reserved with decode_ := some "write" })
+    "codecs.distinct" "CEL selects reserved names"
+  discard <| expectOk (Valid.Destination.validate { location := some { city := some "Oslo" } }) "base-only dependency"
+  expectId (Valid.Destination.validate { location := some {} }) "location.city" "base-only default"
+  expectId (Valid.FormatChecks.validate { email := some "" }) "string.email_empty" "present empty email"
+  discard <| expectOk (Valid.FormatChecks.validate { reference := some "" }) "empty URI reference"
+  expectId (Valid.FormatChecks.validate { recipients := #[""] }) "string.email_empty" "empty repeated email"
+  expectId (Valid.FormatChecks.validate { recipients := #["bad", ""] }) "repeated.items" "first invalid item wins"
+  expectId (Valid.FormatChecks.validate { addresses := Std.HashMap.ofList [("", "a@example.com")] })
+    "string.email_empty" "empty key email"
+  expectId (Valid.FormatChecks.validate { addresses := Std.HashMap.ofList [("a@example.com", "")] })
+    "string.email_empty" "empty value email"
+  let infinity := Float.ofBits 0x7ff0000000000000
+  discard <| expectOk (Valid.NumericLimits.validate { allowed := some infinity, reversed := some (-infinity) })
+    "infinite list and reversed bounds"
+  expectId (Valid.NumericLimits.validate { reading := infinity }) "double.gt_lt" "strict infinity bound"
+  expectId (Valid.NumericLimits.validate { unordered := some 0 }) "double.gt" "NaN bound"
+  expectId (Valid.NumericLimits.validate { invalid_range := some 1 }) "float.gt_lt" "unordered range"
+  discard <| expectOk (Valid.Measurements.validate { limits := #[{ threshold := 1 }] })
+    "indexed nonzero float"
+  discard <| expectOk (Valid.Measurements.validate { limits := #[{ threshold := Float32.ofBits 0x80000000 }] })
+    "indexed float negative zero is present"
+  expectId (Valid.Measurements.validate { limits := #[{ threshold := Float32.ofBits 0x00000000 }] })
+    "has(this[0].threshold)" "indexed float positive zero is absent"
+  discard <| expectOk (Valid.Readings.validate { limits := #[{ reading := Float.ofBits 0x8000000000000000 }] })
+    "indexed double negative zero is present"
+  expectId (Valid.Readings.validate { limits := #[{ reading := Float.ofBits 0x0000000000000000 }] })
+    "has(this[0].reading)" "indexed double positive zero is absent"
   let table : SchemaTable := { rows := #[{}], labels := #["x"] }
   discard <| expectOk (Valid.SchemaTable.validate table) "absent inner defaults to zero"
   expectId (Valid.SchemaTable.validate { table with rows := #[{ inner := some { qty := 7 } }] })
@@ -80,6 +189,7 @@ def main : IO Unit := do
   expectId (Valid.Product.validate { goodProduct with attrs := Std.HashMap.ofList [("k", "")] }) "map.values" "map values"
   expectId (Valid.Product.validate { goodProduct with owner := none }) "required" "required option"
   expectId (Valid.Product.validate { goodProduct with owner := some "x" }) "string.min_len" "owner min_len"
+  expectId (Valid.Product.validate { goodProduct with homepage := some "" }) "string.uri_empty" "present empty URI"
   expectId (Valid.Product.validate { goodProduct with homepage := some "not a uri" }) "string.uri" "uri"
 
   -- Comprehension binders carry the element's descriptor type: the product is

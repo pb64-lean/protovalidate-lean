@@ -29,15 +29,21 @@ def decimalExponent (value : Ratio) : Int :=
     else Int.ofNat estimate
   if less value (decimalRatio 1 estimate) then estimate - 1 else estimate
 
-def roundedCoefficient (value : Ratio) (exponent : Int) : Nat :=
+/-- Adjacent decimal coefficients bracketing the value, nearest first and
+even first on a tie. -/
+def coefficientCandidates (value : Ratio) (exponent : Int) : Nat × Nat :=
   let scaled := if exponent ≥ 0 then
     { value with denominator := value.denominator * 10 ^ exponent.toNat }
     else { value with numerator := value.numerator * 10 ^ (-exponent).toNat }
   let quotient := scaled.numerator / scaled.denominator
   let remainder := scaled.numerator % scaled.denominator
-  if 2 * remainder < scaled.denominator then quotient
-  else if 2 * remainder > scaled.denominator then quotient + 1
-  else if quotient % 2 = 0 then quotient else quotient + 1
+  if 2 * remainder < scaled.denominator ||
+      (2 * remainder == scaled.denominator && quotient % 2 == 0) then
+    (quotient, quotient + 1)
+  else (quotient + 1, quotient)
+
+def roundedCoefficient (value : Ratio) (exponent : Int) : Nat :=
+  (coefficientCandidates value exponent).1
 
 def zeroes (count : Nat) : String := String.ofList (List.replicate count '0')
 
@@ -74,6 +80,9 @@ def formatBits (bits : UInt64) : String :=
     let mantissa := if encodedExponent = 0 then fraction else fraction + 2 ^ 52
     let exponent : Int := if encodedExponent = 0 then -1074 else Int.ofNat encodedExponent - 1075
     let value := binaryRatio mantissa exponent
+    -- At a normal power of two above the smallest normal, the predecessor
+    -- is half as far away as the successor. Include midpoint ties only for
+    -- an even binary significand.
     let lower := if fraction = 0 && encodedExponent > 1 then
       binaryRatio (4 * mantissa - 1) (exponent - 2)
       else binaryRatio (2 * mantissa - 1) (exponent - 1)
@@ -82,11 +91,14 @@ def formatBits (bits : UInt64) : String :=
     let magnitude := decimalExponent value
     let result := (List.range 17).findSome? fun offset =>
       let decimalPower := magnitude - Int.ofNat offset
-      let coefficient := roundedCoefficient value decimalPower
-      let candidate := decimalRatio coefficient decimalPower
-      let inside := if inclusive then lessEqual lower candidate && lessEqual candidate upper
-        else less lower candidate && less candidate upper
-      if inside then some (render coefficient decimalPower) else none
+      -- The farther decimal can be the only one in the asymmetric interval.
+      -- If neither bracketing point works, no other point at this scale can.
+      let (nearest, other) := coefficientCandidates value decimalPower
+      [nearest, other].findSome? fun coefficient =>
+        let candidate := decimalRatio coefficient decimalPower
+        let inside := if inclusive then lessEqual lower candidate && lessEqual candidate upper
+          else less lower candidate && less candidate upper
+        if inside then some (render coefficient decimalPower) else none
     match result with
     | some formatted => signText ++ formatted
     | none =>
