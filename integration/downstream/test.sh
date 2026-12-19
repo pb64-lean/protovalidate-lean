@@ -8,12 +8,13 @@ tmp=$(mktemp -d "$root/.lake/consumer.XXXXXXXX")
 mkdir "$tmp/work"
 cd "$tmp/work"
 consumer_bazel() {
-  bazel --ignore_all_rc_files --output_base="$tmp/output" "$@"
+  bazel --nohome_rc --noworkspace_rc --output_base="$tmp/output" "$@"
 }
 cleanup() {
   consumer_bazel shutdown
   cd "$root"
-  rm -r -- "$tmp"
+  chmod -R u+w -- "$tmp" 2>/dev/null || true
+  rm -rf -- "$tmp"
 }
 trap cleanup EXIT
 

@@ -15,7 +15,10 @@ target http2Posix pkg : System.FilePath := do
   let dir := http2.dir / "native"
   let src ← inputTextFile (dir / "http2_posix.c")
   let hdr ← inputTextFile (dir / "http2_posix.h")
-  let obj ← buildLeanO (pkg.buildDir / "http2_posix.o") (src.zipWith (fun c _ => c) hdr)
+  let leanInclude ← getLeanIncludeDir
+  let cc := (← IO.getEnv "CC").getD "cc"
+  let obj ← buildO (pkg.buildDir / "http2_posix.o") (src.zipWith (fun c _ => c) hdr)
+    #["-I", leanInclude.toString] #["-fPIC", "-O2"] cc (extraDepTrace := getLeanTrace)
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "http2_posix") #[obj]
 
 @[default_target]
