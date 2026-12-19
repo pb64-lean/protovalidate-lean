@@ -1,0 +1,198 @@
+Int64	this > 0
+Int64	this + 1 > 0
+Int64	!(this + 1 > 0)
+Int64	this + 1 > 0 || true
+Int64	this > 0 && this <= 10
+Int64	this > 0 ? this <= 10 : true
+String	this == '' || this.startsWith('a')
+String	!this.contains('secret')
+String	this.size() <= 100
+Array Int64	this.all(value, value + 1 > 0)
+Array Int64	this.exists(value, value > 0)
+Array Int64	this[0] > 0
+Array Int64	!(this[0] > 0)
+Sample	this.text == 'ok' && this.count > 0
+Sample	has(this.optional) ? this.optional.startsWith('a') : true
+Int64	this != 0
+String	this != 'ok'
+Float	this == 1.5
+Float	this < 1.5
+Float	!(this >= 1.5)
+Float	this + 1.5 > 0.0
+Int64	this < 1.5
+Int64	this == 1u
+Int64	dyn(this) > 0
+Array Int64	this.map(value, value + 1).all(value, value > 0)
+Array Int64	this.map(value, value + 1).size() > 0
+Array Int64	this.filter(value, value > 0).size() > 0
+Array Int64	this.filter(value, value + 1 > 0).size() > 0
+Int64	[this, this + 1].all(value, value > 0)
+String	int(this) > 0
+String	uint(this) > 0u
+String	bool(this)
+ByteArray	this.startsWith(b'abc')
+ByteArray	this + b'a' == b'b'
+Float	this.isNan() || this.isInf()
+Float	string(this).startsWith('1')
+String	this.isEmail() && this.isHostname()
+String	this.isUri() || this.isUriRef()
+String	this.isIp(4) || this.isIpPrefix(true)
+String	this.isHostAndPort(true)
+String	this.matches('^a+$')
+String	this.isIpPrefix(4, true)
+Int32	this >= 1
+Array Int64	this.unique()
+Array Float	this.unique()
+Array Int64	this.exists_one(value, value > 0)
+Array Int64	this.exists_one(value, value + 1 > 0)
+Array Int64	this.existsOne(value, value > 0)
+Array Int64	this.map(value, value > 0, value + 1).size() > 0
+Array Int64	this.map(value, value + 1 > 0, value + 2).size() > 0
+Cel.Timestamp	now <= this
+String	timestamp(this) <= now
+String	duration(this) <= duration(this)
+String	this in ['low', 'high']
+Array Int64	1 in this
+Std.HashMap String String	'priority' in this
+Std.HashMap String String	this['priority'] == 'high'
+Std.HashMap String String	has(this.priority) ? this.priority in ['low', 'high'] : true
+Std.HashMap String String	this.all(key, key.size() > 0)
+Std.HashMap String String	this.exists(key, key == 'priority')
+Array Sample	this[0].count > 0
+Cel.Timestamp	this >= timestamp('2024-01-01T00:00:00Z')
+Cel.Duration	this <= duration('1h2m3.5s')
+Array Int32	this[0] > 0
+Array Int32	1 in this
+UInt32	this in [1,2,3]
+Array Float	1.0 in this
+Array Int64	1u in this
+Array Int32	this.size() == 0 || this[0] >= 1
+ChoiceSample	this.text == '' || this.text.startsWith('a')
+ChoiceSample	has(this.text) ? this.text.isEmail() : true
+String	'key' in {'key': this}
+String	{'key': this}['key'] == this
+String	{'key': this, 'other': this}.size() > 0
+Int64	{'key': this + 1}['key'] > 0
+String	{'key': this, 'other': this}.all(key, key.size() > 0)
+String	{'key': this, 'other': this}.exists(key, key == 'other')
+Array Int32	this.unique()
+Array UInt32	this.unique()
+Array Float32	this.unique()
+Array SampleEnum	this.unique()
+String	this.size() == 8
+Array SampleEnum	1 in this
+NestedOuter	this.middle.inner.count > 0
+Array Sample	this.size() == 0 || this[0].count <= 1000
+ByteArray	this.size() == 8
+Std.HashMap String String	this.size() > 0
+Int32	this != 1
+SampleEnum	this != 1
+EnumChoiceSample	has(this.tier) ? this.tier != 1 : true
+Int64	1 - 2 == 0
+Int64	1 - 2 == -1
+Int32	(true ? 2147483648 : this) > this
+UInt32	(false ? this : 4294967296u) > this
+UInt64	[!(1u / this == 1u)].size() == 1
+Int64	{'key': !(1 / this == 1)}.size() == 1
+Array Int64	this.map(n, !(1 / n == 1)).size() == 1
+Array Int64	this.map(n, n != 0, !(1 / n == 1)).size() == 1
+Int32	this in [1 - 2]
+Array UInt32	this == [4294967296u]
+Array Int32	this == [2147483648]
+Array Int32	this == [-2147483649]
+Array Int32	[1 - 2] != this
+String	this.isIp(true ? 4 : 6)
+String	this.isIp(2 + 2)
+String	this.isIpPrefix(true ? 4 : 6)
+Float	this.isInf(true ? 1 : -1)
+Array Int32	this.filter(x, x > 0).exists(y, y + 1 > 0)
+Array Int32	this == [1u]
+Array UInt32	[-1] != this
+Array UInt32	[this][0][0] == 4294967296u
+Array Int32	[this][0][0] == 2147483648
+Array Int32	[this][0][0] == -2147483649
+Array UInt32	[this].exists(xs, xs.exists(n, n == 4294967296u))
+Array UInt32	{'xs': this}['xs'][0] == 4294967296u
+String	this.isIpPrefix(2+2, !(1/0 == 0))
+String	this.isIpPrefix(!(1/0 == 0))
+String	this.isHostAndPort(!(1/0 == 0))
+String	this.isIp(int(4u))
+Int32	['foo'][this] == 'foo'
+Std.HashMap UInt32 String	this[0u] == 'foo'
+Std.HashMap UInt32 String	this[4294967296u] == 'foo'
+Std.HashMap Int32 String	this[-2147483649] == 'foo'
+Std.HashMap String UInt32	{'outer': this}['outer'].inner == 4294967296u
+Std.HashMap String UInt32	has([this][0].inner)
+Array UInt32	this == [1]
+Array Float32	this == this
+Array UInt32	[this, [4294967296u]][0][0] == 4294967296u
+Array Int32	[this].map(row, row).filter(row, true)[0][0] == -2147483649
+Array UInt32	{'xs': this}.xs[0] == 4294967296u
+Array UInt32	(true ? this : [4294967296u])[0] == 0u
+Table UInt32	(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 4294967296u
+Table Int32	(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 4294967296
+Array UInt32	has({'xs': this}.xs)
+Std.HashMap String UInt32	(true ? this : {'k': 0u})['k'] == 0u
+Std.HashMap UInt32 String	this[dyn(0)] == 'foo'
+Std.HashMap UInt32 String	this[dyn(-1)] == 'foo'
+Std.HashMap UInt32 String	this[dyn(4294967296)] == 'foo'
+Std.HashMap Int32 String	this[dyn(0u)] == 'foo'
+Std.HashMap Int32 String	this[dyn(2147483648u)] == 'foo'
+Std.HashMap UInt64 String	this[dyn(0)] == 'foo'
+Std.HashMap UInt64 String	this[dyn(-1)] == 'foo'
+Std.HashMap Int64 String	this[dyn(0u)] == 'foo'
+Std.HashMap Int64 String	this[dyn(9223372036854775808u)] == 'foo'
+Std.HashMap UInt32 String	(true ? this : {0u: 'abc'})[0u] == 'abc'
+Std.HashMap Int32 UInt32	(true ? this : {0: 0u})[0] == 0u
+String	{0u: this}[dyn(0)] == 'foo'
+String	{0: this}[dyn(0u)] == 'foo'
+Array UInt32	[this] == [[1]]
+Array Int32	this in [this]
+Array UInt32	[[this]] == [[[1]]]
+Array String	(true ? this : ['x'])[0] == 'x'
+Array (Array Int32)	[1] in this
+Array (Array UInt32)	[1] in this
+Array (Array UInt32)	[1u] in this
+Array (Array String)	['x'] in this
+Table UInt32	(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 4294967296u
+Array Sample	(true ? this : []).size() == 0
+Array (Array Int32)	this[0] in this
+Array (Array Bool)	[true] in this
+Array (Array ByteArray)	[b'x'] in this
+Std.HashMap UInt32 String	1u in this
+Table Float	int(this.rows[0].inner.qty) == 0
+Table Float32	int(this.rows[0].inner.qty) == 0
+Array (Array Int32)	[] in this
+Array (Array Float)	[1.0] in this
+Array (Array Float32)	[1.0] in this
+Array Int32	this in [[]]
+Array (Array Int32)	this in [[[]]]
+Std.HashMap String Int32	this in [{}]
+Int64	dyn(this) != null
+String	null == dyn(this)
+ByteArray	bytes(this) == this
+Bool	this < true
+Bool	this <= false
+String	this > 'a'
+String	this <= 'x'
+ByteArray	this >= b'x'
+ByteArray	this < b'abc'
+Cel.Duration	this == duration('1s')
+Cel.Timestamp	this != timestamp('1970-01-01T00:00:00Z')
+String	double('1.5') == 1.5
+String	double('bad') != null
+String	double(this) == 1.5
+String	double(this) != null
+Array Int64	this[dyn(0.0)] == 0
+Array Int64	this[dyn(1u)] != 0
+Array Int64	!(this[dyn(0.5)] == 1)
+Float	[1, 2][dyn(this)] > 0
+UInt64	[1, 2][dyn(this)] > 0
+Float	double(this) > 0.0
+Array Int64	this[dyn(0.0)] != null
+Array String	double(this[dyn(0.0)]) > 0.0
+Std.HashMap Int64 String	this[dyn(0.0)] == 'foo'
+Std.HashMap UInt32 String	!(this[dyn(0.5)] == 'foo')
+Float	{0: 'foo'}[dyn(this)] == 'foo'
+Array Int64	this.all(forall, forall > 0)
+String	-double('NaN') != 0.0

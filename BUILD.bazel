@@ -1,24 +1,10 @@
-# protovalidate-lean/BUILD.bazel
-"""Root package for the protovalidate_lean module.
-
-The public Starlark API lives in //protovalidate:defs.bzl; this file hosts the
-Lean runtime library backing generated refinement propositions and the gazelle
-target maintaining Go BUILD files.
-"""
-
-load("@gazelle//:def.bzl", "gazelle")
-
-package(default_visibility = ["//visibility:public"])
+"""The public generation rules live in //protovalidate:defs.bzl."""
 
 exports_files(["MODULE.bazel"])
 
-# gazelle:prefix github.com/petersonbill64/protovalidate-lean
-# gazelle:proto disable_global
-gazelle(name = "gazelle")
-
-# The official v1.2.2 runner is fetched through the pinned Go module rather
-# than from PATH, so the conformance gate is reproducible in CI.
 alias(
     name = "official_conformance_harness",
+    testonly = True,
     actual = "@protovalidate//tools/protovalidate-conformance",
+    visibility = ["//Conformance:__pkg__"],
 )

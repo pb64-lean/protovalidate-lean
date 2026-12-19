@@ -1,0 +1,3 @@
+"""Canonical authorization sources for standalone Lake builds."""
+
+exports_files(glob(["*/*.lean"]), visibility = ["//Test:__pkg__"])

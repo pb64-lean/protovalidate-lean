@@ -1,0 +1,5 @@
+some	Int64	-	this > 0
+none	Int64	-	this == 0
+inferInstance	Int64	-	this > 0
+next	Int64	-	this < 5
+miss	Option (Std.HashMap (Option String) Bool)	-	!has(dyn(this).x)

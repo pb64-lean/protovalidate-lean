@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package client.v1;
+import "buf/validate/validate.proto";
+
+message Window {
+  option (buf.validate.message).cel = {
+    id: "ordered"
+    expression: "this.start < this.finish"
+  };
+
+  int64 start = 1 [(buf.validate.field).int64.gte = 0];
+  int64 finish = 2;
+}

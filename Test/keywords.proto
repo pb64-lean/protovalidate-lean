@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+// No package. The message type end must survive elaboration as a Lean name.
+import "Test/edges.proto";
+import "buf/validate/validate.proto";
+
+message M {
+  oneof choice {
+    int64 schema_or_default = 1 [(buf.validate.field).int64.gt = 0];
+    int64 field_schema = 2;
+  }
+  // The opposite order, with the first suffix already taken.
+  oneof second {
+    int64 field_schemaX = 3;
+    int64 schemaX_or_default = 4 [(buf.validate.field).int64.gt = 0];
+    int64 field_schemaX_or_default_1 = 5;
+  }
+  optional int64 field_schemaY = 6 [(buf.validate.field).int64.gt = 0];
+  int64 schemaYD = 7;
+  option (buf.validate.message).cel = {
+    id: "field_schemaYD_1"
+    expression: "this.field_schemaY != 2"
+  };
+  option (buf.validate.message).cel = {
+    id: "arm"
+    expression: "this.field_schema != 5"
+  };
+}
+
+message end {
+  uint32 n = 1;
+}
+
+message Box {
+  end child = 1;
+  end other = 2;
+  option (buf.validate.message).cel = {
+    id: "zero"
+    expression: "[this.child][0].n == 0u"
+  };
+  option (buf.validate.message).cel = {
+    id: "selected"
+    expression: "[has(this.child) ? this.child : this.other][0].n == 0u"
+  };
+  option (buf.validate.message).cel = {
+    id: "keyed"
+    expression: "{'k': [this.other]}.k[0].n != 2u"
+  };
+}
+
+message Nullable {
+  regression.v1.Item items = 1;
+  regression.v1.Request request = 2;
+  option (buf.validate.message).cel = {
+    id: "equals_null"
+    expression: "(has(this.items) ? (has(this.request) ? dyn(null) : this.items) : this.request.child) == null"
+  };
+  option (buf.validate.message).cel = {
+    id: "not_null"
+    expression: "dyn(dyn(has(this.items) ? (has(this.request.child) ? dyn(null) : this.items) : this.request.child)) != null"
+  };
+}

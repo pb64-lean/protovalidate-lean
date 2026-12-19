@@ -39,4 +39,12 @@ inductive Expr where
   | map (entries : List (Expr × Expr))
   deriving Repr
 
+/-- Every successful evaluation produces an empty collection. The
+condition in a conditional receiver still has to be evaluated. -/
+def Expr.emptyCollection : Expr → Bool
+  | .map [] | .list [] => true
+  | .call "dyn" none [a] => a.emptyCollection
+  | .call "_?_:_" none [_,a,b] => a.emptyCollection && b.emptyCollection
+  | _ => false
+
 end Cel.Source

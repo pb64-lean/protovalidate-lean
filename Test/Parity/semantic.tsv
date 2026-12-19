@@ -1,0 +1,313 @@
+subtraction_not_natural	Int64	0	false	1 - 2 == 0
+subtraction_negative	Int64	0	true	1 - 2 == -1
+literal_negative_division	Int64	0	true	(1 - 8) / 2 == -3
+literal_negative_remainder	Int64	0	true	-(1 + 6) % 2 == -1
+literal_negative_product	Int64	0	true	(1 - 2) * 2 == -2
+double_negation	Int64	0	true	-(-(1 - 2)) == -1
+concat_signed_subtraction	Int64	0	true	([1] + [2]).exists(n, n - 2 == -1)
+false_binder	Int64	0	false	[true].all(False, false && False)
+list_literal_subtraction	Int64	0	true	[1][0] - 2 == -1
+map_literal_subtraction	Int64	0	false	[1].map(n, n - 2).exists(n, n == 0)
+conditional_signed	Int32	0	true	(true ? 2147483648 : this) > this
+conditional_unsigned	UInt32	0	true	(false ? this : 4294967296u) > this
+conditional_signed_no_wrap	Int32	(-2147483648)	false	this == (true ? 2147483648 : 0)
+conditional_unsigned_no_wrap	UInt32	0	false	this == (false ? 1u : 4294967296u)
+conditional_negative	Int64	0	true	(true ? -1 : 0) < 0
+conditional_float	Float32	1.1	true	(false ? this : 1.1) < this
+list_boolean_error	UInt64	0	error	[!(1u / this == 1u)].size() == 1
+list_boolean_false	UInt64	1	true	[!(1u / this == 1u)].size() == 1
+list_boolean_absorbed	UInt64	0	true	[(1u / this == 1u) || true].size() == 1
+map_value_error	Int64	0	error	{'key': !(1 / this == 1)}.size() == 1
+map_key_error	Int64	0	error	{!(1 / this == 1): 1}.size() == 1
+map_boolean_error	Array Int64	#[0]	error	this.map(n, !(1 / n == 1)).size() == 1
+map_boolean_false	Array Int64	#[1]	true	this.map(n, !(1 / n == 1)).size() == 1
+map_filtered_boolean_error	Array Int64	#[0, 1]	error	this.map(n, n == 0, !(1 / n == 1)).size() == 1
+map_filtered_boolean_skip	Array Int64	#[0, 1]	true	this.map(n, n != 0, !(1 / n == 1)).size() == 1
+division_zero	Int64	1	error	this / 0 == 0
+division_overflow	Int64	(-9223372036854775808)	error	this / -1 == this
+division_negative	Int64	(-7)	true	this / 2 == -3
+division_i32_widening	Int32	(-2147483648)	true	this / -1 == 2147483648
+modulo_zero	Int64	1	error	this % 0 == this
+modulo_overflow	Int64	(-9223372036854775808)	error	this % -1 == 0
+modulo_negative	Int64	(-7)	true	this % 2 == -1
+uint_division_zero	UInt64	1	error	this / 0u == 0u
+constant_error_absorbed	Int64	1	true	1 / 0 == 0 || true
+int_conversion_invalid	String	"invalid"	error	int(this) == 0
+int_conversion_valid	String	"42"	true	int(this) == 42
+int_conversion_plus	String	"+42"	true	int(this) == 42
+int_conversion_min	String	"-9223372036854775808"	true	int(this) == -9223372036854775808
+int_conversion_overflow	String	"9223372036854775808"	error	int(this) == -9223372036854775808
+int_conversion_uint_overflow	UInt64	18446744073709551615	error	int(this) == -1
+float_nan_reflexivity	Float	(0.0 / 0.0)	false	this == this
+float_nan_inequality	Float	(0.0 / 0.0)	true	this != this
+float_signed_zero	Float	(-0.0)	true	this == 0.0
+float32_nan	Float32	(0.0 / 0.0)	false	this == this
+unique_nan	Array Float	#[(0.0 / 0.0), (0.0 / 0.0)]	true	this.unique()
+unique_float_signed_zero	Array Float	#[-0.0, 0.0]	false	this.unique()
+unique_float_repeated	Array Float	#[1.5, 1.5]	false	this.unique()
+unique_float_distinct	Array Float	#[1.5, 2.0]	true	this.unique()
+membership_subtraction	Int32	(-1)	true	this in [1 - 2]
+membership_subtraction_not_zero	Int32	0	false	this in [1 - 2]
+membership_computed_key	Int32	(-1)	true	this in {1 - 2: true}
+membership_float_precision	Float32	1.1	false	this in [1.1]
+array_unsigned_no_wrap	Array UInt32	#[0]	false	this == [4294967296u]
+array_signed_no_wrap	Array Int32	#[-2147483648]	false	this == [2147483648]
+array_negative_no_wrap	Array Int32	#[2147483647]	false	this == [-2147483649]
+array_signed_boundaries	Array Int32	#[-2147483648, 2147483647]	true	[-2147483648, 2147483647] == this
+array_computed	Array Int32	#[-1]	true	this == [1 - 2]
+array_concat_no_wrap	Array UInt32	#[0]	true	this + [4294967296u] != [0u, 0u]
+array_conditional_no_wrap	Array UInt32	#[0]	false	(true ? this : [0u]) == [4294967296u]
+array_mixed	Array UInt32	#[1]	true	this == [1]
+array_mixed_sign	Array UInt32	#[4294967295]	true	this != [-1]
+array_filter_exists	Array Int32	#[-1, 2147483647]	true	this.filter(x, x > 0).exists(y, y + 1 > 0)
+nested_array_siblings	Array UInt32	#[0]	false	[this, [4294967296u]][0][0] == 4294967296u
+nested_mixed_equality	Array UInt32	#[1]	true	[this] == [[1]]
+nested_mixed_inequality	Array UInt32	#[4294967295]	true	[[this]] != [[[-1]]]
+nested_float_nan	Array Float	#[(0.0 / 0.0)]	true	[[this]] != [[this]]
+nested_membership	Array Int32	#[-1]	true	this in [this]
+nested_membership_int32	Array (Array Int32)	#[#[0], #[1]]	true	[1] in this
+nested_membership_uint32	Array (Array UInt32)	#[#[1]]	true	[1] in this
+nested_membership_string	Array (Array String)	#[#["x"]]	true	['x'] in this
+nested_mixed_membership	Array Int32	#[1]	true	[[1u]] in [[this]]
+nested_map_equality	Array UInt32	#[1]	true	{'k': [this]} == {'k': [[1]]}
+nested_map_membership	Std.HashMap String (Array UInt32)	(Std.HashMap.ofList [("k", #[1])])	true	this in [{'k': [1]}]
+map_mixed_keys	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	true	this == {0: 'foo'}
+map_mixed_keys_no_wrap	Std.HashMap UInt32 String	(Std.HashMap.ofList [(4294967295, "foo")])	false	this == {-1: 'foo'}
+nested_literal_select	Array UInt32	#[0]	false	{'xs': this}.xs[0] == 4294967296u
+nested_array_choice	Array UInt32	#[0]	true	(true ? this : [4294967296u])[0] == 0u
+array_string_choice	Array String	#["y"]	false	(true ? this : ['x'])[0] == 'x'
+nested_list_choice	List UInt32	[0]	true	(true ? this : [4294967296u])[0] == 0u
+nested_list_array	List (Array Int32)	[#[1]]	true	this == [[1u]]
+nested_map_choice	Std.HashMap String UInt32	(Std.HashMap.ofList [("k", 0)])	true	(true ? this : {'k': 0u})['k'] == 0u
+computed_key_choice	Std.HashMap UInt32 String	(Std.HashMap.ofList [(1, "foo")])	true	(this.size() > 0 ? this : {1u: 'bar'})[dyn(this.size())] == 'foo'
+nested_key_choice	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	true	(true ? this : {0u: 'x'})[0u] == 'foo'
+nested_map_array_choice	Std.HashMap String (Array UInt32)	(Std.HashMap.ofList [("k", #[0])])	true	(false ? this : {'k': [4294967296u]})['k'][0] == 4294967296u
+rows_uint32	Batch UInt32	⟨"t", #[⟨0, none⟩]⟩	false	(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 4294967296u
+rows_int32	Batch Int32	⟨"t", #[⟨-2147483648, none⟩]⟩	false	(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 2147483648
+rows_int32_zero	Batch Int32	⟨"t", #[⟨0, none⟩]⟩	false	(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 4294967296
+rows_present	Batch UInt32	⟨"t", #[⟨0, none⟩]⟩	true	(false ? {this.tag: []} : {'k': this.rows})['k'][0].count == 0u
+rows_inner_no_wrap	Batch UInt32	⟨"t", #[⟨0, some ⟨0⟩⟩]⟩	false	(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 4294967296u
+rows_inner_present	Batch UInt32	⟨"t", #[⟨0, some ⟨7⟩⟩]⟩	true	(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 7u
+rows_inner_default	Batch UInt32	⟨"t", #[⟨0, none⟩]⟩	true	(false ? {this.tag: []} : {'k': this.rows})['k'][0].inner.qty == 0u
+nested_uint32	Array UInt32	#[0]	false	[this][0][0] == 4294967296u
+nested_int32_high	Array Int32	#[-2147483648]	false	[this][0][0] == 2147483648
+nested_int32_low	Array Int32	#[2147483647]	false	[this][0][0] == -2147483649
+nested_map	Std.HashMap String UInt32	(Std.HashMap.ofList [("inner", 0)])	false	{'outer': this}['outer']['inner'] == 4294967296u
+nested_map_select	Std.HashMap String UInt32	(Std.HashMap.ofList [("inner", 0)])	false	{'outer': this}['outer'].inner == 4294967296u
+nested_map_has	Std.HashMap String UInt32	(Std.HashMap.ofList [("inner", 0)])	true	has([this][0].inner)
+nested_map_absent	Std.HashMap String UInt32	(Std.HashMap.ofList [])	true	!has([this][0].inner)
+nested_map_literal	Array Int32	#[-2147483648]	false	{'a': {'b': this}}['a']['b'][0] == 2147483648
+nested_carrier	Array (Std.HashMap UInt32 (Array Int32))	#[Std.HashMap.ofList [(0, #[2147483647])]]	true	this[0][0u][0] + 1 == 2147483648
+nested_exists	Array UInt32	#[0]	false	[this].exists(row, row.exists(n, n == 4294967296u))
+nested_map_filter	Array Int32	#[2147483647]	false	[this].map(row, row).filter(row, true)[0][0] == -2147483649
+nested_index_valid	Array UInt32	#[4294967295]	true	[[this]][0][0][0] == 4294967295u
+map_uint32_key	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	true	this[0u] == 'foo'
+map_uint32_key_overflow	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	error	this[4294967296u] == 'foo'
+map_uint32_dynamic_overflow	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	error	this[uint(this.size()) + 4294967295u] == 'foo'
+map_uint32_missing_negated	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	error	!(this[4294967296u] == 'bar')
+map_int32_key_underflow	Std.HashMap Int32 String	(Std.HashMap.ofList [(2147483647, "foo")])	error	this[-2147483649] == 'foo'
+map_int32_key_min	Std.HashMap Int32 String	(Std.HashMap.ofList [(-2147483648, "foo")])	true	this[-2147483648] == 'foo'
+map_uint32_dyn_zero	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	true	this[dyn(0)] == 'foo'
+map_uint32_dyn_negative	Std.HashMap UInt32 String	(Std.HashMap.ofList [(4294967295, "foo")])	error	this[dyn(-1)] == 'foo'
+map_uint32_dyn_high	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	error	this[dyn(4294967296)] == 'foo'
+map_uint32_dyn_negated	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	error	!(this[dyn(4294967296)] == 'foo')
+map_int32_dyn_zero	Std.HashMap Int32 String	(Std.HashMap.ofList [(0, "foo")])	true	this[dyn(0u)] == 'foo'
+map_int32_dyn_high	Std.HashMap Int32 String	(Std.HashMap.ofList [(-2147483648, "foo")])	error	this[dyn(2147483648u)] == 'foo'
+map_int32_dyn_negated	Std.HashMap Int32 String	(Std.HashMap.ofList [(-2147483648, "foo")])	error	!(this[dyn(2147483648u)] == 'foo')
+map_uint64_dyn_max	Std.HashMap UInt64 String	(Std.HashMap.ofList [(9223372036854775807, "foo")])	true	this[dyn(9223372036854775807)] == 'foo'
+map_uint64_dyn_negative	Std.HashMap UInt64 String	(Std.HashMap.ofList [(18446744073709551615, "foo")])	error	!(this[dyn(-1)] == 'bar')
+map_int64_double_zero	Std.HashMap Int64 String	(Std.HashMap.ofList [(0, "foo")])	true	this[dyn(0.0)] == 'foo'
+map_int64_double_negative	Std.HashMap Int64 String	(Std.HashMap.ofList [(-1, "foo")])	true	this[dyn(-1.0)] == 'foo'
+map_int64_double_fraction	Std.HashMap Int64 String	(Std.HashMap.ofList [(0, "foo")])	error	!(this[dyn(0.5)] == 'bar')
+map_int64_double_no_round	Std.HashMap Int64 String	(Std.HashMap.ofList [(9007199254740993, "foo")])	error	this[dyn(9007199254740992.0)] == 'foo'
+map_int64_double_min	Std.HashMap Int64 String	(Std.HashMap.ofList [(-9223372036854775808, "foo")])	error	this[dyn(-9223372036854775808.0)] == 'foo'
+map_uint64_double_large	Std.HashMap UInt64 String	(Std.HashMap.ofList [(9223372036854775808, "foo")])	true	this[dyn(9223372036854775808.0)] == 'foo'
+map_int32_double_negative	Std.HashMap Int32 String	(Std.HashMap.ofList [(-2, "foo")])	true	this[dyn(-2.0)] == 'foo'
+map_uint32_double_high	Std.HashMap UInt32 String	(Std.HashMap.ofList [(0, "foo")])	error	this[dyn(4294967296.0)] == 'foo'
+map_int64_dyn_max	Std.HashMap Int64 String	(Std.HashMap.ofList [(9223372036854775807, "foo")])	true	this[dyn(9223372036854775807u)] == 'foo'
+map_int64_dyn_high	Std.HashMap Int64 String	(Std.HashMap.ofList [(-9223372036854775808, "foo")])	error	this[dyn(9223372036854775808u)] == 'foo'
+list_int32_index	Int32	0	true	['foo'][this] == 'foo'
+list_int32_negative_index	Int32	(-1)	error	['foo'][this] == 'foo'
+list_int64_index	Int64	0	true	['foo'][this] == 'foo'
+array_float_signed_zero	Array Float32	#[-0.0]	true	this == [0.0]
+array_float_nan	Array Float	#[(0.0 / 0.0)]	false	this == this
+array_float_precision	Array Float32	#[1.1]	false	this == [1.1]
+ip_conditional	String	"192.0.2.1"	true	this.isIp(true ? 4 : 6)
+ip_conversion	String	"192.0.2.1"	true	this.isIp(int(4u))
+ip_prefix_collection_bool	String	"192.168.1.1/24"	false	this.isIpPrefix([1 == 1][0])
+ip_prefix_boolean_error	String	"192.168.1.1/24"	error	this.isIpPrefix(2+2, !(1/0 == 0))
+ip_prefix_strict_error	String	"192.168.1.1/24"	error	this.isIpPrefix(!(1/0 == 0))
+host_and_port_error	String	"example.com"	error	this.isHostAndPort(!(1/0 == 0))
+host_and_port_error_negated	String	"bad host"	error	!this.isHostAndPort(!(1/0 == 0))
+host_and_port_error_absorbed	String	"example.com:80"	true	this.isHostAndPort((1/0 == 0) || true)
+ip_computed	String	"2001:db8::1"	false	this.isIp(2 + 2)
+ip_prefix_conditional	String	"192.0.2.0/24"	true	this.isIpPrefix(true ? 4 : 6)
+infinity_conditional	Float	(1.0 / 0.0)	true	this.isInf(true ? 1 : -1)
+infinity_opposite_sign	Float	(-1.0 / 0.0)	false	this.isInf(true ? 1 : -1)
+membership_nan	Float	(0.0 / 0.0)	false	this in [this]
+membership_nan_array	Array Float	#[(0.0 / 0.0)]	false	0.0 in this
+membership_signed_zero	Array Float	#[-0.0]	true	0.0 in this
+membership_mixed_unsigned	Array Int64	#[-1, 1]	true	1u in this
+membership_uint_not_wrapped	Array Int64	#[-1]	false	18446744073709551615u in this
+membership_int32_not_wrapped	Array Int32	#[-2147483648]	false	2147483648 in this
+membership_uint32	UInt32	2	true	this in [1, 2]
+membership_enum_alias	Array EnumValue	#[.unknown 1, .known]	true	1 in this
+nan_negated_less	Float	(0.0 / 0.0)	error	!(this < 1.0)
+nan_negated_self_order	Float	(0.0 / 0.0)	error	!(this <= this)
+nan_order_absorbed	Float	(0.0 / 0.0)	true	(this < 0.0) || true
+nan_all_error	Array Float	#[(0.0 / 0.0)]	error	!this.all(v, v < 1.0)
+nan_all_false_absorbs	Array Float	#[(0.0 / 0.0), 2.0]	true	!this.all(v, v < 1.0)
+mixed_double_int_equality	Float	9007199254740992.0	true	this == 9007199254740993
+mixed_double_int_order	Float	9007199254740992.0	false	this < 9007199254740993
+mixed_int_double_equality	Int64	9007199254740993	true	this == 9007199254740992.0
+mixed_int_double_order	Int64	9007199254740993	false	this > 9007199254740992.0
+mixed_double_uint_equality	Float	18446744073709551616.0	true	this == 18446744073709551615u
+mixed_double_uint_order	Float	18446744073709551616.0	false	this > 18446744073709551615u
+mixed_negative_signed_unsigned	Int64	(-1)	true	this < 0u
+mixed_nan_order_error	Float	(0.0 / 0.0)	error	!(this < 1)
+mixed_nan_order_absorbed	Float	(0.0 / 0.0)	true	this < 1 || true
+int_conversion_nan	Float	(0.0 / 0.0)	error	int(this) == 0
+int_conversion_float32	Float32	3.5	true	int(this) == 3
+not_and_absorbed	Int64	1	true	!(this / 0 == 0 && false)
+not_and_absorbed_left	Int64	1	true	!(false && this / 0 == 0)
+not_or_absorbed	Int64	1	false	!(this / 0 == 0 || true)
+or_equality_absorbed	Int64	1	true	(this / 0 == 0 || true) == true
+and_equality_absorbed	Int64	1	true	(this / 0 == 0 && false) == false
+or_equality_error	Int64	1	error	(this / 0 == 0 || false) == false
+bool_order_error	Int64	0	error	(!(1 / 0 == 0)) < true
+bool_order_null_error	Int64	0	error	dyn((!(1 / 0 == 0)) < true) != null
+bool_le_error	Int64	0	error	false <= (!(1 / this == 0))
+bool_gt_error	Int64	0	error	true > (!(1 / this == 0))
+bool_ge_error	Int64	0	error	(!(1 / this == 0)) >= false
+bool_eq_error	Int64	0	error	(!(1 / this == 0)) == false
+bool_ne_error	Int64	0	error	true != (!(1 / this == 0))
+bool_eq_null_error	Int64	0	error	dyn((!(1 / this == 0)) == false) != null
+bool_ne_null_error	Int64	0	error	!(null == dyn(true != (!(1 / this == 0))))
+bool_order_false_nonnull	Int64	1	true	dyn((!(1 / this == 0)) < true) != null
+bool_order_true	Int64	2	true	(!(1 / this == 0)) < true
+condition_absorbed	Int64	1	true	(this / 0 == 0 || true) ? true : false
+condition_error	Int64	1	error	(this / 0 == 0) ? true : true
+nested_condition_absorbed	Int64	1	true	((this / 0 == 0 || true) ? this == 1 : false) == true
+conditional_skip_false_term	Int64	1	true	(true ? this : this / 0) == this
+conditional_skip_true_term	Int64	1	true	(false ? this / 0 : this) == this
+null_message_ne	Batch UInt32	⟨"t", #[]⟩	true	(this.tag == '' ? dyn(null) : this) != null
+null_message_eq	Batch UInt32	⟨"", #[]⟩	true	null == (this.tag == '' ? dyn(null) : this)
+null_missing_row	Batch UInt32	⟨"t", #[]⟩	error	(this.tag == '' ? dyn(null) : this.rows[0]) != null
+null_double_valid	UInt64	1	true	(this == 0u ? dyn(null) : dyn(double('1.5'))) != null
+null_predicate_error	UInt64	1	error	dyn(!(double('bad') == 0.0)) != null
+null_absorbed_error	UInt64	1	true	dyn(double('bad') != 0.0 || true) != null
+null_conditional_error	Bool	true	error	dyn(this ? 1 / 0 : 42) != null
+null_conditional_skip	Bool	false	true	dyn(this ? 1 / 0 : 42) != null
+null_conditional_negated	Bool	true	error	!(null == dyn(this ? 1 / 0 : 42))
+null_timestamp_error	String	"bad"	error	dyn(timestamp(this)) != null
+null_duration_error	String	"bad"	error	null != dyn(duration(this))
+all_error_absorbed	Array Int64	#[0, -1]	true	!this.all(v, 1 / v > 0)
+exists_error_absorbed	Array Int64	#[0, 1]	true	this.exists(v, 1 / v > 0)
+exists_unabsorbed_error	Array Int64	#[0, -1]	error	!this.exists(v, 1 / v > 0)
+all_false_predicate_absorbs	Array Int64	#[1]	true	!this.all(v, (v / 0 == 0) && false)
+negated_all_dependent_index	Array Int64	#[1, 2]	true	!this.all(v, this[0] < v)
+all_empty_skips_index	Array Int64	#[]	true	this.all(v, this[0] < v)
+filter_predicate_absorbed	Array Int64	#[0, 1]	true	this.filter(v, (1 / v > 0) || true).size() == this.size()
+count_predicate_absorbed	Array Int64	#[0]	true	this.exists_one(v, (1 / v > 0) || true)
+bool_conversion_invalid	String	"invalid"	error	bool(this) == false
+bool_conversion_capital_t	String	"T"	true	bool(this)
+bool_conversion_capital_f	String	"F"	true	!bool(this)
+bool_conversion_empty	String	""	error	!bool(this)
+bool_conversion_predicate	Int64	1	true	bool((this / 0 == 0) || true)
+uint_conversion_negative	Int64	(-1)	error	uint(this) == 18446744073709551615u
+uint_conversion_nan	Float	(0.0 / 0.0)	error	uint(this) == 0u
+uint_conversion_negative_fraction	Float	(-0.5)	error	uint(this) == 0u
+uint_conversion_valid	String	"42"	true	uint(this) == 42u
+uint_conversion_plus	String	"+42"	error	uint(this) == 42u
+uint_conversion_string_overflow	String	"18446744073709551616"	error	uint(this) == 0u
+int_conversion_min_double	Float	(-9223372036854775808.0)	error	int(this) == -9223372036854775808
+size_negative_difference	String	""	true	this.size() - 1 == -1
+size_negative_negation	String	"x"	true	-this.size() == -1
+size_difference_not_zero	String	""	false	this.size() - 1 == 0
+filtered_map_skips_error	Array Int64	#[0, 1]	true	this.map(v, v != 0, 1 / v).size() == 1
+filtered_map_selected_error	Array Int64	#[0, 1]	error	this.map(v, v == 0, 1 / v).size() == 1
+computed_negative_index	Array Int64	#[1]	error	this[this.size() - 2] == 1
+computed_last_index	Array Int64	#[1]	true	this[this.size() - 1] == 1
+dynamic_double_index	Array Int64	#[1]	true	this[dyn(0.0)] == 1
+dynamic_uint_index	Array Int64	#[1, 2]	true	this[dyn(1u)] == 2
+list_dynamic_uint_index	List String	["", "ok"]	true	this[dyn(1u)] == 'ok'
+list_dynamic_double_index	List String	["", "ok"]	true	this[dyn(1.0)] == 'ok'
+dynamic_fractional_index	Array Int64	#[1]	error	!(this[dyn(0.5)] == 2)
+dynamic_oversized_index	Array Int64	#[1]	error	this[dyn(9223372036854775808u)] == 1
+bytes_order	ByteArray	(ByteArray.mk #[0xff])	true	this > b'abc'
+bytes_identity	ByteArray	(ByteArray.mk #[0xff])	true	bytes(this) == this
+dynamic_non_null	Int64	0	true	dyn(this) != null
+timestamp_equal_unknown	Cel.Timestamp	({ «Unknown.Fields» := Std.HashMap.ofList [(9, #[.VARINT 42])] } : Cel.Timestamp)	true	this == timestamp('1970-01-01T00:00:00Z')
+duration_equal_unknown	Cel.Duration	({ seconds := 1, «Unknown.Fields» := Std.HashMap.ofList [(9, #[.VARINT 42])] } : Cel.Duration)	true	this == duration('1s')
+double_string_literal	String	""	true	double('1.5') == 1.5
+double_string_decimal	String	"+1_5e-1"	true	double(this) == 1.5
+double_string_hex	String	"0X_1.8P0"	true	double(this) == 1.5
+double_string_invalid	String	" 0"	error	double(this) == 0.0
+double_string_infinite	String	"-Infinity"	true	double(this) < 0.0
+double_string_nan	String	"nAn"	true	double(this) != 0.0
+double_string_overflow	String	"1e309"	error	double(this) >= 0.0
+double_string_underflow	String	"1e-99999"	true	double(this) == 0.0
+double_string_long_fallback	String	"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e-1000"	true	double(this) == 1e-201
+double_string_long_fast	String	"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e-982"	true	double(this) == 1e18
+string_float_fraction	Float	1.5	true	string(this) == "1.5"
+string_float_integral	Float	1.0	true	string(this) == "1"
+string_float_small	Float	(Float.ofBits 4502148214488346440)	true	string(this) == "1e-07"
+string_float_nan	Float	(0.0 / 0.0)	true	string(this) == "NaN"
+string_float_negative_zero	Float	(Float.ofBits 9223372036854775808)	true	string(this) == "-0"
+string_bytes_utf8	ByteArray	("hello".toUTF8)	true	string(this) == "hello"
+string_bytes_invalid_utf8	ByteArray	(ByteArray.mk #[255])	error	string(this) == ""
+string_bytes_error_absorbed	ByteArray	(ByteArray.mk #[255])	true	string(this) == "" || true
+string_bool_predicate	Int64	1	true	string(this > 0) == "true"
+timestamp_invalid	String	"invalid"	error	timestamp(this) <= timestamp("1970-01-01T00:00:00Z")
+timestamp_error_absorbed	String	"invalid"	true	timestamp(this) <= timestamp("1970-01-01T00:00:00Z") || true
+timestamp_lowercase	String	"1970-01-01t00:00:00z"	error	timestamp(this) <= timestamp("1970-01-01T00:00:00Z")
+timestamp_year_zero	String	"0000-01-01T00:00:00Z"	error	timestamp(this) <= timestamp("1970-01-01T00:00:00Z")
+timestamp_single_hour	String	"1970-01-01T0:00:00Z"	true	timestamp(this) <= timestamp("1970-01-01T00:00:00Z")
+timestamp_comma_fraction	String	"1970-01-01T00:00:00,1Z"	true	timestamp(this) > timestamp("1970-01-01T00:00:00Z")
+timestamp_large_offset	String	"1970-01-02T00:00:00+24:00"	true	timestamp(this) <= timestamp("1970-01-01T00:00:00Z")
+timestamp_offset_minute	String	"1970-01-01T01:00:00+00:60"	true	timestamp(this) <= timestamp("1970-01-01T00:00:00Z")
+duration_invalid	String	"invalid"	error	duration(this) <= duration("0s")
+duration_error_absorbed	String	"invalid"	true	duration(this) <= duration("0s") || true
+duration_zero	String	"0"	true	duration(this) <= duration("0s")
+duration_negative_zero	String	"-0"	true	duration(this) <= duration("0s")
+duration_fraction_no_integer	String	".5s"	true	duration(this) > duration("0s")
+duration_fraction_no_digits	String	"1.s"	true	duration(this) > duration("0s")
+duration_fraction_empty	String	".s"	error	duration(this) <= duration("0s")
+duration_greek_micro	String	"1μs"	true	duration(this) > duration("0s")
+duration_max	String	"9223372036854775807ns"	true	duration(this) >= duration("9223372036854775807ns")
+duration_max_truncated	String	"9223372036854775807.4ns"	true	duration(this) >= duration("9223372036854775807ns")
+duration_max_rounded_overflow	String	"9223372036854775807.99999999999999999ns"	error	duration(this) > duration("0s")
+duration_positive_overflow	String	"9223372036854775808ns"	error	duration(this) > duration("0s")
+duration_negative_min	String	"-9223372036854775808ns"	true	duration(this) < duration("0s")
+duration_min_rounded_overflow	String	"-9223372036854775808.99999999999999999ns"	error	duration(this) < duration("0s")
+duration_dynamic_overflow_null	String	""	error	dyn(duration(dyn('9223372036854775807.99999999999999999ns'))) != null
+duration_fraction_order	String	"0.00000000005000m"	true	duration(this) <= duration("2ns")
+duration_fraction_cutoff	String	"0.016000000000000000000024s"	true	duration(this) < duration("16ms")
+duration_uint64_sum	String	"9223372036854775808ns9223372036854775808ns"	true	duration(this) <= duration("0s")
+timestamp_add_overflow	Cel.Timestamp	(Cel.Timestamp.mk 253402300799 0)	error	this + duration("1s") > this
+timestamp_sub_duration_overflow	Cel.Timestamp	(Cel.Timestamp.mk 253402300799 0)	error	this - timestamp("0001-01-01T00:00:00Z") > duration("0s")
+timestamp_sub_min_duration	Cel.Timestamp	(Cel.Timestamp.mk 0 0)	error	this - duration("-9223372036854775808ns") > this
+timestamp_sub_negatable_duration	Cel.Timestamp	(Cel.Timestamp.mk 0 0)	true	this - duration("-9223372036854775807ns") > this
+timestamp_diff_seconds_overflow	Cel.Timestamp	(Cel.Timestamp.mk 9223372037 0)	error	this - timestamp("1970-01-01T00:00:00.145224193Z") > duration("0s")
+timestamp_diff_seconds_underflow	Cel.Timestamp	(Cel.Timestamp.mk (-9223372037) 145224192)	error	this - timestamp("1970-01-01T00:00:00Z") < duration("0s")
+duration_add_overflow	Cel.Duration	(Cel.Duration.mk 9223372036 854775807)	error	this + duration("1ns") > this
+duration_sub_overflow	Cel.Duration	(Cel.Duration.mk (-9223372036) (-854775808))	error	duration("0s") - this > duration("0s")
+sparse_uint_map	SparseLabels	{ labels := Std.HashMap.ofList [(1, "ok")] }	true	this.labels[1u] == 'ok'
+null_double_ne_skip	UInt64	0	false	(this == 0u ? dyn(null) : dyn(double('bad'))) != null
+null_double_ne_error	UInt64	1	error	(this == 0u ? dyn(null) : dyn(double('bad'))) != null
+null_double_eq_skip	UInt64	0	true	(this == 0u ? dyn(null) : dyn(double('bad'))) == null
+null_double_eq_error	UInt64	1	error	(this == 0u ? dyn(null) : dyn(double('bad'))) == null
+null_double_negated_eq_error	UInt64	1	error	!((this == 0u ? dyn(null) : dyn(double('bad'))) == null)
+null_division_ne_skip	UInt64	0	false	(this == 0u ? dyn(null) : dyn(1 / 0)) != null
+null_division_ne_error	UInt64	1	error	(this == 0u ? dyn(null) : dyn(1 / 0)) != null
+null_division_eq_skip	UInt64	0	true	(this == 0u ? dyn(null) : dyn(1 / 0)) == null
+null_division_eq_error	UInt64	1	error	(this == 0u ? dyn(null) : dyn(1 / 0)) == null
+null_division_negated_eq_error	UInt64	1	error	!((this == 0u ? dyn(null) : dyn(1 / 0)) == null)
+null_int_ne_skip	UInt64	0	false	(this == 0u ? dyn(null) : dyn(int('bad'))) != null
+null_int_ne_error	UInt64	1	error	(this == 0u ? dyn(null) : dyn(int('bad'))) != null
+null_int_eq_skip	UInt64	0	true	(this == 0u ? dyn(null) : dyn(int('bad'))) == null
+null_int_eq_error	UInt64	1	error	(this == 0u ? dyn(null) : dyn(int('bad'))) == null
+null_int_negated_eq_error	UInt64	1	error	!((this == 0u ? dyn(null) : dyn(int('bad'))) == null)
+standalone_uint_map	Std.HashMap UInt64 String	(Std.HashMap.ofList [(1, "ok")])	true	this[1u] == 'ok'
+standalone_uint_map_missing	Std.HashMap UInt64 String	(Std.HashMap.ofList [(2, "ok")])	error	!(this[1u] == 'ok')
+standalone_uint_position	String	""	true	['', 'ok'][dyn(1u)] == 'ok'

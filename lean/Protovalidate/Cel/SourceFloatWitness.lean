@@ -4,8 +4,6 @@ public import Protovalidate.Cel.SourceCompilerNumeric
 public import Protovalidate.Cel.SourceFloatConversions
 import all Init.Data.SInt.Float
 
-deriving instance Inhabited for Cel.Source.Primitives.Native
-
 @[expose] public section
 
 namespace Cel.Source.Compiler

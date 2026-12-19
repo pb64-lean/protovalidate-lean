@@ -179,7 +179,7 @@ private def execute (input : ByteArray) : Except String ByteArray := do
   for candidate in request.getValuesOf 3 do
     let .LEN entryBytes := candidate
       | throw "TestConformanceRequest.cases contained a non-message value"
-    results := results.push (← runEntry fdset entryBytes)
+    results := results.push (← runEntry fdset entryBytes.toByteArray)
   pure (encodeMessage { records := results })
 
 def main : IO UInt32 := do

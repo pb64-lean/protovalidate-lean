@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package regression.v1;
+
+import "Test/legacy.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/descriptor.proto";
+
+message ImportedPresence {
+  legacy.v1.Legacy imported = 1;
+
+  option (buf.validate.message).cel = {
+    id: "legacy.req"
+    expression: "has(this.imported.req)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.n"
+    expression: "has(this.imported.n) && this.imported.n >= 0"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.s"
+    expression: "has(this.imported.s) && this.imported.s != 'bad'"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.b"
+    expression: "has(this.imported.b) && this.imported.b == (this.imported.n > 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.detail"
+    expression: "!has(this.imported.detail) || (has(this.imported.detail.code) && this.imported.detail.code >= 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.ratio"
+    expression: "has(this.imported.ratio) && this.imported.ratio >= 0.0"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.readings"
+    expression: "!has(this.imported.detail.readings) || this.imported.detail.readings[0] >= 0"
+  };
+}
+
+message DescriptorSpan {
+  google.protobuf.DescriptorProto.ReservedRange span = 1;
+
+  option (buf.validate.message).cel = {
+    id: "span.start"
+    expression: "has(this.span) && has(this.span.start) && this.span.start >= 0"
+  };
+}
+
+// Each comparison must agree with direct parent presence before the
+// last rule independently requires the indexed receiver to be present.
+message CollectedPresence {
+  message Box { legacy.v1.Legacy imported = 1; }
+  legacy.v1.Legacy imported = 1;
+  Box box = 2;
+
+  option (buf.validate.message).cel = {
+    id: "legacy.iterated"
+    expression: "[this.imported].all(m, has(m.req)) == has(this.imported)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.exists"
+    expression: "[this.imported].exists(m, has(m.req)) == has(this.imported)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.mapped"
+    expression: "has({'a': this.imported}['a'].req) == has(this.imported)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.nested"
+    expression: "has([[this.imported]][0][0].req) == has(this.imported)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.child"
+    expression: "has([this.box.imported][0].req) == has(this.box.imported)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.read"
+    expression: "[this.imported].all(m, m.req == this.imported.req)"
+  };
+  option (buf.validate.message).cel = {
+    id: "legacy.indexed"
+    expression: "has([this.imported][0].req)"
+  };
+}

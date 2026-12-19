@@ -83,11 +83,25 @@ def step {q p : Prop} (d : Decision q) (proj : p → q) (rest : q → Decision p
   | .ok h => rest h
   | .fail hn v => .fail (fun hp => hn (proj hp)) v
 
+/-- Infer the conjunct from its projection before elaborating the check. -/
+def require {p q : Prop} (proj : p → q) (d : Decision q) (rest : q → Decision p) : Decision p :=
+  step d proj rest
+
 /-- Transport a decision along a propositional equivalence. -/
 def imp {q p : Prop} (d : Decision q) (f : q → p) (g : p → q) : Decision p :=
   match d with
   | .ok h => .ok (f h)
   | .fail hn v => .fail (fun hp => hn (g hp)) v
+
+def test (p : Prop) [Decidable p] (violation : Violation) : Decision p :=
+  if h : p then .ok h else .fail h violation
+
+/-- Evaluate the tail only after the head has succeeded. -/
+def both {p q : Prop} (head : Decision p) (tail : Unit → Decision q) : Decision (p ∧ q) :=
+  head.step And.left fun h => (tail ()).imp (And.intro h) And.right
+
+def unlessZero (z : Prop) [Decidable z] {p : Prop} (body : Unit → Decision p) : Decision (z ∨ p) :=
+  if h : z then .ok (.inl h) else (body ()).imp Or.inr (·.resolve_left h)
 
 end Decision
 
@@ -111,6 +125,11 @@ theorem someHolds_self {α} {p : α → Prop} {v : α} (hv : p v) :
   intro x hx
   cases hx
   exact hv
+
+def Decision.optional {α} {p : α → Prop} (check : (x : α) → Decision (p x)) :
+    (o : Option α) → Decision (∀ x, o = some x → p x)
+  | none => .ok someHolds_none
+  | some v => (check v).imp someHolds_self (fun h => h v rfl)
 
 theorem not_isSome_none {α} : ¬ (none : Option α).isSome :=
   fun h => nomatch h

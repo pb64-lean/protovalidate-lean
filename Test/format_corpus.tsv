@@ -1,15 +1,5 @@
-# Test/format_corpus.tsv — differential corpus for Protovalidate.Cel.Format.
-#
-# Extracted by `bazel run //cmd/formatcorpus -- -extract <protovalidate-src>`
-# from upstream protovalidate's conformance suite
-#   tools/protovalidate-conformance/internal/cases/{cases_is_email.go,cases_is_host_and_port.go,cases_is_hostname.go,cases_is_ip.go,cases_is_ip_prefix.go,cases_is_uri.go,cases_is_uri_ref.go,cases_strings.go}
-# (the `protovalidate` bazel module this build already depends on). Those
-# expectations are normative for every protovalidate runtime, so they are the
-# reference this repo's hand-written RFC grammars are differentially tested
-# against. DO NOT EDIT BY HAND — re-extract instead.
-#
-# Columns: format (name[:arg]*, mirroring the CEL call), expected acceptance,
-# input (Go-quoted), upstream case name.
+# Extracted with bazel run //dev/oracle:formats -- <protovalidate-src>
+# Format, expected acceptance, quoted input, upstream case name.
 address	false	""	address/invalid/empty
 address	false	"-foo.bar"	address/invalid/hostname
 address	false	"ff::fff::0b"	address/invalid/ipv6

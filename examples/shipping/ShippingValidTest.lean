@@ -1,6 +1,7 @@
 import ShippingLean.shipping
 import ShippingValid.shipping
 import Protovalidate.Runtime
+import examples.shipping.OrderPresence
 
 /-!
 Runtime behavior of the generated refinement types: `validate` decides the
@@ -53,6 +54,47 @@ def goodOrder : Order :=
     discount_cents := some 500 }
 
 def main : IO Unit := do
+  -- Batch checks have only the generated accessors, without descriptors.
+  let wire := Std.HashMap.ofList [(99, #[Protobuf.Encoding.ProtoVal.VARINT 42])]
+  let received := { goodOrder with
+    labels := .ofList [("fragile", "yes")]
+    items := #[{ goodItem with «Unknown.Fields» := wire }]
+    «Unknown.Fields» := wire }
+  expect (decide (OrderPresence.storedMaps received)) "unknown fields on order and item"
+  for payer in [none, some (Order.payer_Type.customer_id ""), some (.customer_id "cust-1"),
+                some (.account_id "cust-1")] do
+    let order := { goodOrder with payer }
+    let customer := payer.bind fun | .customer_id s => some s | _ => none
+    expect (decide (OrderPresence.hinted order) == customer.isSome) "hinted arm"
+    expect (decide (OrderPresence.active order) == customer.isSome) "dynamic arm"
+    expect (decide (OrderPresence.wrapped (some order)) == customer.isSome) "wrapped arm"
+    expect (decide (OrderPresence.customer order) == (customer == some "cust-1")) "arm value"
+    expect (decide (OrderPresence.emptyCustomer order) == (customer.getD "").isEmpty) "arm default"
+    expect (decide (OrderPresence.account order) == payer.any (· matches .account_id _)) "other arm"
+  expect (!decide (OrderPresence.wrapped none)) "absent order"
+
+  -- The getter defaults an absent string to "", while has observes storage.
+  for tracking in [none, some "", some "TRK"] do
+    let order := { goodOrder with tracking }
+    let empty := (tracking.getD "").isEmpty
+    expect (!decide (OrderPresence.hintedTrackingNull order)) "hinted tracking null"
+    expect (!decide (OrderPresence.trackingNull order)) "tracking null"
+    expect (decide (OrderPresence.hintedTrackingValue order)) "hinted tracking value"
+    expect (decide (OrderPresence.trackingValue order)) "tracking value"
+    expect (decide (OrderPresence.hintedTrackingEmpty order) == empty) "hinted tracking default"
+    expect (decide (OrderPresence.trackingEmpty order) == empty) "tracking default"
+    expect (decide (OrderPresence.hintedTrackingPresent order) == tracking.isSome) "hinted tracking presence"
+    expect (decide (OrderPresence.trackingPresent order) == tracking.isSome) "tracking presence"
+    expect (!decide (OrderPresence.trackingListNull order)) "tracking in list"
+    expect (decide (OrderPresence.trackingMapValue order)) "tracking in map"
+    expect (decide (OrderPresence.trackingKey order)) "tracking key"
+    expect (decide (OrderPresence.trackingIndexedKey order)) "indexed tracking key"
+    expect (decide (OrderPresence.trackingConcatKey order)) "tracking concatenation key"
+    expect (decide (OrderPresence.trackingConcatDefault order) == empty) "tracking concatenation default"
+    expect (!decide (OrderPresence.trackingConcatNegated order)) "negated tracking key"
+    expect (decide (OrderPresence.trackingConcatAbsorbed order)) "guarded tracking concatenation"
+    expect (decide (OrderPresence.trackingPrefix order) == (tracking.getD "").startsWith "T") "tracking prefix"
+
   -- Field rules on a nested message.
   let vItem ← expectOk (Valid.Item.validate goodItem) "good item"
   expect (vItem.sku.val == "widget") "item sku roundtrip"

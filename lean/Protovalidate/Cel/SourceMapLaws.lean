@@ -128,6 +128,23 @@ instance (native : Native) : RecursiveEq native String String where
     · simp [depth, reflect, Reflect.reflect] at h
     · rfl
 
+-- Compare a null with the reflected element directly. The other list
+-- can keep its own storage type, for example when it contains map keys.
+instance (native : Native) [Reflect α] : RecursiveEq native NullValue α where
+  compare _ b := isNull (reflect b)
+  correct n a b h := by
+    cases n
+    · simp [depth, reflect, Reflect.reflect] at h
+    · exact (equalAt_null native _ (reflect b)).1
+
+instance (native : Native) [Reflect α] : RecursiveEq native α NullValue where
+  compare a _ := isNull (reflect a)
+  correct n a b h := by
+    cases n
+    · generalize reflect a = v at h
+      cases v <;> simp [depth] at h
+    · exact (equalAt_null native _ (reflect a)).2
+
 instance (native : Native) : RecursiveEq native Bool Bool where
   compare := (· == ·)
   correct n _ _ h := by
@@ -180,10 +197,12 @@ instance (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] 
                 bind, Except.bind, pure, Except.pure]
       · simp [comparisonNumbers?, numericValue?, listCompare, same, pure, Except.pure]
 
-instance (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] :
-    MembershipEquality native (List α) (List β) where
+-- Recursive equality has enough fuel for a membership comparison, even
+-- when only one of the two carriers is the null singleton.
+instance (priority := low) (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] :
+    MembershipEquality native α β where
   compare := RecursiveEq.compare (native := native)
-  correct xs ys := RecursiveEq.correct _ xs ys (Nat.le_add_right _ _)
+  correct a b := RecursiveEq.correct _ a b (Nat.le_add_right _ _)
 
 instance (priority := low) (native : Native) [Reflect α] [Reflect β] [RecursiveEq native α β] :
     Binary native .equal (List α) (List β) Bool where
@@ -271,22 +290,58 @@ theorem any_keyEqual_reflect (native : Primitives.Native) [Reflect α] [Reflect 
       cases MembershipEquality.compare (native := native) a head <;> simp
 
 theorem membership_represents (native : Primitives.Native) [Reflect α] [Reflect β] [Reflect γ]
-    [Elements β γ] [MembershipEquality native α γ] (item : α) (collection : β) :
-    RepresentsValue (some ((Elements.values collection).any
+    [AsList β γ] [MembershipEquality native α γ] (item : α) (collection : β) :
+    RepresentsValue (some ((AsList.toList collection).any
       (MembershipEquality.compare (native := native) item)))
       (Source.membership native (reflect item) (reflect collection)) := by
-  simp only [Source.membership, Elements.correct, bind, Except.bind]
+  rw [← AsList.correct collection]
+  simp only [Source.membership, reflect, Reflect.reflect]
+  change RepresentsValue _ (do pure (.boolean (←
+    ((AsList.toList collection).map reflect).anyM (keyEqual native (reflect item)))))
   rw [any_keyEqual_reflect]
   exact RepresentsValue.some _
 
-def membership [Reflect α] [Reflect β] [Reflect γ] [Elements β γ] [MembershipEquality native α γ]
+theorem list_append_represents (native : Primitives.Native) [Reflect α] (xs ys : List α) :
+    RepresentsValue (some (xs ++ ys)) (Primitives.apply native .add [reflect xs, reflect ys]) := by
+  change RepresentsValue _ (.ok (.list (xs.map reflect ++ ys.map reflect)))
+  rw [← List.map_append]
+  exact RepresentsValue.some _
+
+instance (native : Primitives.Native) [Reflect α] :
+    Binary native .add (List α) (List α) (List α) where
+  run xs ys := some (xs ++ ys)
+  correct := list_append_represents native
+
+theorem array_add_append (xs ys : Array α) : xs + ys = xs ++ ys := rfl
+
+/-- A list receiver uses the same item-first CEL comparison as membership.
+The certificate keeps the original receiver-call syntax. -/
+theorem list_contains_represents (native : Primitives.Native) [Reflect α] [Reflect β]
+    [MembershipEquality native β α] (xs : List α) (item : β) :
+    RepresentsValue (some (xs.any (MembershipEquality.compare (native := native) item)))
+      (Primitives.contains native (reflect xs) (reflect item)) := by
+  have key : keyEqual native (reflect item) = Primitives.equal native (reflect item) := by
+    funext y
+    change booleanValue (do pure (.boolean (← Primitives.equal native (reflect item) y))) = _
+    cases Primitives.equal native (reflect item) y <;> rfl
+  have h := membership_represents native item xs
+  change RepresentsValue _ (do pure (.boolean (← (xs.map reflect).anyM (keyEqual native (reflect item))))) at h
+  rw [key] at h
+  exact h
+
+instance (native : Primitives.Native) [Reflect α] [Reflect β] [MembershipEquality native β α] :
+    Binary native .contains (List α) β Bool where
+  run xs item := some (xs.any (MembershipEquality.compare (native := native) item))
+  correct := list_contains_represents native
+
+def membership [Reflect α] [Reflect β] [Reflect γ] [AsList β γ] [MembershipEquality native α γ]
     (item : ValueCertificate native environment fuel itemSource α)
     (collection : ValueCertificate native environment fuel collectionSource β)
     (name : String) (recognized : name = "@in" ∨ name = "_in_") :
     ValueCertificate native environment (fuel + 1)
       (.call name none [itemSource, collectionSource]) Bool where
   value := item.value.bind fun item => collection.value.bind fun collection =>
-    some ((Elements.values collection).any (MembershipEquality.compare (native := native) item))
+    some ((AsList.toList collection).any (MembershipEquality.compare (native := native) item))
   correct := by
     rcases recognized with rfl | rfl <;>
       exact item.correct.bind _ _ fun item =>
@@ -347,6 +402,49 @@ instance (native : Primitives.Native) : KeyEquality native UInt64 where
 instance (native : Primitives.Native) : KeyEquality native Bool where
   direct _ := rfl
   correct a b := by rw [keyEqual_reflect]; simp [ElementEquality.compare, BEq.comm]
+
+/-- A key predicate witnesses exactly the step taken by source indexing.
+In particular a floating query must be converted before testing a key. -/
+class MapProbe (native : Primitives.Native) (ι κ : Type) [Reflect ι] [Reflect κ] where
+  matchesKey : ι → κ → Bool
+  step : ∀ i k v entries,
+    mapIndex native (reflect i) ((reflect k, v) :: entries) =
+      if matchesKey i k then .ok v else mapIndex native (reflect i) entries
+
+theorem lookup_step (native : Primitives.Native) [Reflect ι] [Reflect κ]
+    [MembershipEquality native ι κ] (i : ι) (k : κ) (v : Value) (entries : List (Value × Value)) :
+    mapLookup native (reflect i) ((reflect k, v) :: entries) =
+      if MembershipEquality.compare (native := native) i k then .ok v
+      else mapLookup native (reflect i) entries := by
+  simp only [mapLookup, membership_keyEqual_reflect, bind, Except.bind, pure, Except.pure]
+
+instance (native : Primitives.Native) [BEq ι] [Reflect ι] [Reflect κ]
+    [KeyEquality native ι] [MembershipEquality native ι κ] : MapProbe native ι κ where
+  matchesKey := MembershipEquality.compare (native := native)
+  step i k v entries := by
+    rw [KeyEquality.direct]
+    exact lookup_step native i k v entries
+
+instance (native : Primitives.Native) [Reflect κ] : MapProbe native NullValue κ where
+  matchesKey := MembershipEquality.compare (native := native)
+  step := lookup_step native
+
+instance (native : Primitives.Native) [Reflect κ] [NumericView κ] : MapProbe native Float κ where
+  matchesKey i k := Cel.Numeric.doubleKeyEqual i (NumericView.value k)
+  step i k v entries := by
+    change mapIndex native (.double i.toBits) _ = if Cel.Numeric.doubleKeyEqual i (NumericView.value k)
+      then .ok v else mapIndex native (.double i.toBits) _
+    cases h : Cel.Numeric.doubleKey? i.toBits with
+    | none => simp [mapIndex, Cel.Numeric.doubleKeyEqual, h]
+    | some q =>
+      simp only [mapIndex, Cel.Numeric.doubleKeyEqual, h]
+      cases q with
+      | inl key => exact lookup_step native key k v entries
+      | inr key => exact lookup_step native key k v entries
+
+theorem mapIndex_nil (native : Primitives.Native) (key : Value) :
+    mapIndex native key [] = .error .missingValue := by
+  cases key <;> first | rfl | (simp only [mapIndex]; split <;> rfl)
 
 theorem hashMap_index_represents (native : Primitives.Native)
     [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α] [Reflect α] [Reflect β]

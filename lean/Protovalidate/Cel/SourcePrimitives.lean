@@ -52,6 +52,7 @@ structure Native where
   durationFormat : Int → String
   defaultField : String → String → Option (Bool × Value)
   now : Int
+  deriving Inhabited
 
 /-- A schema pattern requires a successful compilation and a match. CEL
 itself reports compilation failure as an error, including under negation. -/
@@ -113,6 +114,16 @@ def ordered (left right : Value) : Except Fault Ordering :=
     | .timestamp a, .timestamp b | .duration a, .duration b => .ok (compare a b)
     | _, _ => .error .typeMismatch
 
+/-- A map comparison pairs each key with a unique counterpart. The
+reverse traversal only checks that no two keys share a counterpart. -/
+def mapMatches (a b : List (Value × Value))
+    (keys values : Value → Value → Except Fault Bool) : Except Fault Bool :=
+  a.allM fun x => do
+    let outcomes ← b.mapM fun y => do
+      if ← keys x.1 y.1 then return some (← values x.2 y.2)
+      return none
+    return outcomes.filterMap id == [true]
+
 def equalAt (native : Native) : Nat → Value → Value → Except Fault Bool
   | 0, _, _ => .error .exhausted
   | fuel + 1, left, right =>
@@ -129,9 +140,10 @@ def equalAt (native : Native) : Nat → Value → Value → Except Fault Bool
           (a.zip b).allM fun (a, b) => equalAt native fuel a b
       | .map a, .map b => do
           if a.length != b.length then return false
-          a.allM fun (key, value) => b.anyM fun (otherKey, otherValue) => do
-            if ← equalAt native fuel key otherKey then equalAt native fuel value otherValue
-            else pure false
+          let cmp := equalAt native fuel
+          let forward ← mapMatches a b cmp cmp
+          let backward ← mapMatches b a (flip cmp) (fun _ _ => .ok true)
+          return forward && backward
       | .object name a, .object other b => do
           if name != other || a.length != b.length then return false
           a.allM fun (field, present, value) =>
@@ -244,7 +256,6 @@ def contains (native : Native) : Value → Value → Result
       .ok (.boolean (pattern.isEmpty || (value.splitOn pattern).length != 1))
   | .bytes value, .bytes pattern => .ok (.boolean (listContains value pattern))
   | .list values, item => return .boolean (← values.anyM (equal native item))
-  | .map entries, item => return .boolean (← entries.anyM fun entry => equal native item entry.1)
   | _, _ => .error .typeMismatch
 
 def unique (native : Native) : List Value → Except Fault Bool

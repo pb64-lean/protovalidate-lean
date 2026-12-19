@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package regression.v1;
+
+import "buf/validate/validate.proto";
+
+// The optional enum precedes the oneof and has a constructor with the
+// same name as the arm. Only the oneof constructor takes a payload.
+enum Tag {
+  label = 0;
+}
+
+message ArmCollision {
+  optional Tag tag = 1;
+  oneof choice {
+    string label = 2;
+  }
+  option (buf.validate.message).cel = {
+    id: "label.check"
+    expression: "has(this.label) && this.label != 'bad'"
+  };
+}

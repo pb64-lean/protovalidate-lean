@@ -26,14 +26,6 @@ proto_library(
     ],
 )
 
-# Preserve the public dependency label while using the checked-in bindings.
-# This avoids two Bazel targets declaring the same Go import path and also
-# keeps ordinary non-Bazel Go tooling bootstrappable from a source checkout.
-alias(
-    name = "authz_go_proto",
-    actual = "//gen/pb64/authz/v1:authz",
-)
-
 lean_proto_library(
     name = "principal_lean",
     module_prefix = "Pb64Authz",

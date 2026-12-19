@@ -101,6 +101,9 @@ def main : IO Unit := do
   discard <| expectOk (Valid.ActiveRules.validate { count := 1, email := "!", labels := #[""] }) "ignored rules"
   expectId (Valid.ActiveRules.validate {}) "int64.gt" "active rule"
   discard <| expectOk (Valid.RuleNames.validate { text := "\u0008\u0001\u007f" }) "control characters"
+  let .error err := Valid.RuleNames.validate {} | throw (IO.userError "expected string.const")
+  expect (err.ruleId == "string.const" && err.message == "value must equal \"\\x08\\x01\u007f\"")
+    s!"control characters in diagnostic {err}"
   let named ← expectOk (Valid.RuleNames.validate { text := "\u0008\u0001\u007f", validate := "valid", scores := #[1] })
     "validate field and forall binder"
   expect (named.field_validate.val == "valid" && named.toBase.validate == "valid") "validate field round trip"

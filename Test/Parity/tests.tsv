@@ -1,0 +1,115 @@
+file	test	replays	gate	scope
+celtolean/regexcheck_test.go	TestRegexAccepted	0	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexRuneCharges	0	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexCompiledSize	0	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexSizeCache	0	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexFactoredHeight	0	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexMergedAlternationDepth	0	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexMixedFolding	1	//Test:cel_frontend_test	RE2 admission and limits
+celtolean/regexcheck_test.go	TestRegexProbes	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/regexcheck_test.go	TestRegexProbeBranches	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/regexcheck_test.go	TestRegexProbeBudget	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/regexcheck_test.go	TestRegexProbeWork	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/regexcheck_test.go	TestRegexProbeFoldedClasses	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/regexcheck_test.go	TestRegexProbeSurrogates	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/regexcheck_test.go	TestClassRuneMinimum	0	//Test:cel_frontend_test	Go probe oracle and Lean recognition
+celtolean/source_test.go	TestMixedNumericOperandFamilies	3	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestOriginalSourceTree	4	//Test:cel_frontend_test	macro-free CEL tree and depth
+celtolean/source_test.go	TestCollectionAndFormatCertificates	41	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestArrayCertificateProjections	0	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestEmptyMembershipCertificates	0	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestConditionalMapFieldCertificates	0	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestGuardedMessageFieldCertificate	0	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestGuardedDynPresenceCertificate	1	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/source_test.go	TestGuardedFloatingFieldCertificates	0	//cmd/sourcecert:certificates_assurance	kernel-checked source certificates
+celtolean/translate_test.go	TestTranslate	100	//Test:cel_corpus_test	all standalone propositions definitionally equal to reference
+celtolean/translate_test.go	TestVarCollision	1	//Test:cel_cli_test	binder hygiene
+celtolean/translate_test.go	TestFreeIdentsExcludesThisAndComprehensionBinders	0	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestCertificateRequiresExplicitClock	0	//Test:cel_frontend_test	clock binding
+celtolean/translate_test.go	TestComprehensionAvoidsCapture	9	//Test:cel_cli_test	binder hygiene
+celtolean/translate_test.go	TestFieldViewDefaultAvoidsCapture	0	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestBooleanCollectionDefinedness	5	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestDottedVar	2	//Test:cel_cli_test	binder hygiene
+celtolean/translate_test.go	TestThisFieldsMode	8	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestPathFieldsOverrideNestedValueAndPresenceViews	1	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestSelectUsesDistinguishesContainerPresenceFromValue	0	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestCustomVar	1	//Test:cel_cli_test	binder hygiene
+celtolean/translate_test.go	TestPathAttrs	4	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestContainerElementAttrs	12	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestBooleanPaths	6	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestFieldSelectionReceivers	17	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestMapKeyTypes	31	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestDurationBoundsAgainstCEL	10	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestNumericDomainWidening	36	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestNumericDomainRejects	19	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestRegexGate	6	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestMessageNullComparison	4	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestConditionalMessageNullComparison	10	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestConditionalOptionNullComparison	1	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestConditionalRequiresResolvedBranches	17	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestUnaryOperatorTypes	61	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestStrictBooleanComparisons	36	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestNullComparisonDefinedness	28	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestNullComparisonChecksEntireOperand	35	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestNullComparisonConversions	13	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestRejectInvalidBinaryOverloads	19	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestCompatibleBinaryOverloads	7	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestDescriptorScalarLeaves	0	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestHeterogeneousConditionalCarriers	26	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestCompatibleConditionalCarriers	6	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestTranslateErrors	15	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestBooleanCollectionFormatOverload	1	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestFormatArgumentDefinedness	3	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestConversionLiteralDomains	4	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestRecursiveCollectionDomains	44	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestSparseIndexReceiver	5	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestMergedMessageOrigins	2	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestComputedMessagePaths	3	//Test:lean_semantics_test	value and presence views
+celtolean/translate_test.go	TestArrayMapAliases	1	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestSparseDescriptorAliases	2	//Test:cel_frontend_test	CEL typing and lowering
+celtolean/translate_test.go	TestProtoEnumIdent	0	//Test:descriptor_test	enum names
+celtolean/translate_test.go	TestLeanReservedIdentifiers	0	//Test:cel_frontend_test	identifier quoting
+leanvalidate/authz_test.go	TestAuthorizedUnaryGeneration	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestAuthenticationOnlyMethodGeneration	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestContainerAuthorizationProjections	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestMethodPolicyRuleNamesAvoidGeneratedDeclarationsAndParameters	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestAuthorizedServerStreamingGeneration	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestAuthorizedMethodRequiresGRPCGeneration	1	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestProtectedExternalInputRequiresValidDependency	1	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestProtectedRuleFreeExternalInputMayRemainBase	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestProtectedLocalValidInputRejectsUncoveredConstrainedChild	1	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestAuthorizedInboundStreamingRejected	2	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestInvalidMethodAuthorizationRejected	10	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestPublicRPCRequiresImportedValidation	8	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestPublicOnlyStreamRequiresImportedChildValidation	1	//Test:descriptor_test	service preflight
+leanvalidate/authz_test.go	TestBooleanPredicatesAndShorthandIDs	1	//Test:descriptor_test	service preflight + plugin output
+leanvalidate/authz_test.go	TestValidatorRejectsFreeNow	1	//Test:descriptor_test	service preflight
+leanvalidate/emit_test.go	TestProtoModule	0	//Test:descriptor_test	module and field names
+leanvalidate/emit_test.go	TestRuleChainCap	0	//Test:descriptor_test	chain bound
+leanvalidate/emit_test.go	TestLeanSyntax	0	//Test:descriptor_test	quoting names and literals
+leanvalidate/emit_test.go	TestValidatedNames	0	//Test:descriptor_test	reserved names and collisions
+leanvalidate/emit_test.go	TestBaseFieldNames	0	//Test:descriptor_test	module and field names
+leanvalidate/standard_test.go	TestSignedRangeOrientationUsesExactBounds	0	//Test:descriptor_test	standard rules
+leanvalidate/standard_test.go	TestEqualNumericBounds	0	//Test:descriptor_test	standard rules
+leanvalidate/standard_test.go	TestTimeRangeOrientation	0	//Test:descriptor_test	standard rules
+leanvalidate/standard_test.go	TestEqualFloatingBounds	0	//Test:descriptor_test	standard rules
+leanvalidate/standard_test.go	TestUnsupportedPredefinedRule	1	//Test:descriptor_test	standard rules
+leanvalidate/standard_test.go	TestIgnoreZeroPreservesExplicitPresence	0	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestIgnoreAlwaysSuppressesRecursiveValidation	0	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestUniqueRejectsMessageElements	0	//Test:descriptor_test	standard rules
+leanvalidate/standard_test.go	TestRepeatedUInt32EqualityPaths	0	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestConditionalMessageCarriers	0	//Test:descriptor_test	conditional carrier agreement and rejection
+leanvalidate/standard_test.go	TestComputedRowFieldWidth	0	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestSchemaCELValueBinder	1	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestCELAbsentMessageObservation	0	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestCELConditionalMessageNullComparison	0	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestOptionalProjections	1	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestIndexedOptionalMessagePresence	0	//examples/shipping:inventory_valid_test	DynamicHome indexed presence
+leanvalidate/standard_test.go	TestIgnoredProofRequirements	1	//Test:descriptor_test	ignored rules omit proof obligations
+leanvalidate/standard_test.go	TestMissingImportedValidation	1	//Test:descriptor_test	import closure
+leanvalidate/standard_test.go	TestImportedBaseObservations	1	//Test:descriptor_test	import closure + plugin output
+leanvalidate/standard_test.go	TestImportedValidatorUsesItsOwnBaseObservations	3	//Test:descriptor_test	import closure + plugin output
+leanvalidate/standard_test.go	TestTransitiveObservationImports	1	//Test:descriptor_test	import closure + plugin output
+leanvalidate/standard_test.go	TestImplicitFloatPresence	2	//Test:generated_test	generated refinement, certificate and validation
+leanvalidate/standard_test.go	TestDescriptorFloatBits	0	//Test:descriptor_test	IEEE payloads and diagnostics
+leanvalidate/standard_test.go	TestFormatEmptyIDs	0	//Test:descriptor_test	standard rules

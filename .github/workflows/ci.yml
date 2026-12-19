@@ -1,9 +1,7 @@
 name: ci
 
-# Hermetic Bazel tests + gazelle BUILD-drift check on the self-hosted NixOS
-# runners. Weekly schedule matters here: the Go module fetches (proxy.golang.org
-# and the buf.build Go proxy) are not pinned by the Bazel lockfile.
-# NEVER add pull_request here: these jobs run on self-hosted runners.
+# Bazel runs on self-hosted NixOS runners. Keep this workflow restricted
+# to trusted revisions. The weekly run also checks external downloads.
 
 on:
   push:
@@ -23,4 +21,30 @@ jobs:
   test:
     uses: pb64-lean/.github/.github/workflows/bazel-ci.yml@main
     with:
-      post_bazel: "run //:gazelle -- -mode=diff"
+      extra_args: "--nocache_test_results"
+
+  downstream:
+    runs-on: [self-hosted, nixos, lean-hermetic]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: integration/downstream/test.sh
+
+  lake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee
+        with:
+          auto-config: "false"
+          build: "true"
+          use-github-cache: "false"
+      - run: |
+          lake build SourceCertificates
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          Test/lake_smoke.sh

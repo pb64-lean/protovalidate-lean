@@ -124,4 +124,12 @@ def lessEqual (a b : Value) : Bool := (compare a b).any (· != .gt)
 def greater (a b : Value) : Bool := (compare a b).any (· == .gt)
 def greaterEqual (a b : Value) : Bool := (compare a b).any (· != .lt)
 
+/-- Key comparison for a traversal of an observed integer map. Convert
+the query first, keeping comparisons with stored integers exact. -/
+def doubleKeyEqual (key : Float) (candidate : Value) : Bool :=
+  match doubleKey? key.toBits with
+  | some (.inl i) => equal (ofInt64 i) candidate
+  | some (.inr u) => equal (ofUInt64 u) candidate
+  | none => false
+
 end Cel.Numeric

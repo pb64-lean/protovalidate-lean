@@ -1,0 +1,388 @@
+conditional_width	Array Int32	#[3,1]	true	[(true ? this[0] : this[1]) <= this[1]].size() == 1
+conditional_miss	Array Int32	#[3]	error	[(false ? this[0] : this[1]) <= this[0]].size() == 1
+size_negative	Array Int32	#[]	true	this.size() > -1
+negative_size	String	"abc"	false	-1 > this.size()
+signed_widen	Int32	-2147483648	true	-2147483649 == this - 1
+unsigned_widen	UInt32	4294967295	true	this + 1u == 4294967296u
+key_all	Std.HashMap String Int64	(Std.HashMap.ofList [("a",0),("b",1)])	true	this.all(k, this[k] >= 0)
+key_exists	Std.HashMap String Int64	(Std.HashMap.ofList [("a",0),("b",1)])	true	this.exists(k, k == "b")
+key_absorbs	Std.HashMap String Int64	(Std.HashMap.ofList [("a",0),("b",1)])	true	this.exists(k, 1/this[k] == 1)
+key_error	Std.HashMap String Int64	(Std.HashMap.ofList [("a",0),("b",1)])	error	this.all(k, 1/this[k] == 1)
+local_index	Array Int64	#[1,2]	true	this.map(x, this.exists(y, this[0] == y)).all(v, v)
+empty_exists	Array Int64	#[]	false	this.exists(i, this[i] == 0)
+map_overflow	Array Int64	#[9223372036854775807]	error	this.map(h, h+1).size() == 1
+filter_guard	Array Int64	#[0,-1,1]	true	this.map(default, default != 0, 1 / default).size() == 2
+nested_shadow	Array Int64	#[1,2]	true	this.all(x, this.exists(x, x == this[1]))
+float_wide	Float	0.0	true	this != 9007199254740993
+negative_zero	Implicit	⟨Float32.ofBits 0x80000000, Float.ofBits 0x8000000000000000, default⟩	true	has(this.f) && has(this.d) && !has(this.raw)
+positive_zero	Implicit	⟨0.0, 0.0, ByteArray.mk #[0]⟩	true	!has(this.f) && !has(this.d) && has(this.raw)
+unset_member	Variants	⟨none,none⟩	true	!has(this.a) && this.a == "" && !has(this.qty) && this.qty == 0
+present_default	Variants	⟨some (.a ""),some 0⟩	true	has(this.a) && this.a == "" && has(this.qty) && this.qty == 0
+other_member	Variants	⟨some (.b 1),some 3⟩	true	!has(this.a) && this.a == "" && has(this.b) && this.b == 1
+nested_presence	Batch UInt32	⟨"",#[⟨0,none⟩]⟩	true	!has(dyn(this.rows[0].inner).qty) && this.rows[0].inner.qty == 0u
+optional_binder	Batch UInt32	⟨"",#[⟨0,some ⟨0⟩⟩]⟩	true	this.rows.all(default, has(default.inner) && default.inner.qty == 0u)
+lookup_absent	Batch UInt32	⟨"",#[]⟩	error	!has(dyn(dyn(this.rows[0].inner)).qty)
+unset_object	ChildRequest	⟨0,none⟩	true	!has(this.child) && this.child != null && this.child.qty == 0u && !has(this.child.qty)
+set_object	ChildRequest	⟨1,some ⟨3⟩⟩	true	has(this.child) && !(this.child == null) && this.child.qty == 3u && has(this.child.qty)
+child_null_0_unset	ChildRequest	⟨0,none⟩	true	(this.user_id == 0u ? dyn(null) : this.child) == null
+child_null_0_set	ChildRequest	⟨0,some ⟨0⟩⟩	true	(this.user_id == 0u ? dyn(null) : this.child) == null
+child_nonnull_0_unset	ChildRequest	⟨0,none⟩	false	(this.user_id == 0u ? dyn(null) : this.child) != null
+child_nonnull_0_set	ChildRequest	⟨0,some ⟨0⟩⟩	false	(this.user_id == 0u ? dyn(null) : this.child) != null
+child_null_1_unset	ChildRequest	⟨1,none⟩	false	(this.user_id == 0u ? dyn(null) : this.child) == null
+child_null_1_set	ChildRequest	⟨1,some ⟨0⟩⟩	false	(this.user_id == 0u ? dyn(null) : this.child) == null
+child_nonnull_1_unset	ChildRequest	⟨1,none⟩	true	(this.user_id == 0u ? dyn(null) : this.child) != null
+child_nonnull_1_set	ChildRequest	⟨1,some ⟨0⟩⟩	true	(this.user_id == 0u ? dyn(null) : this.child) != null
+nested_true	Int64	2	true	((10 / this > 0 ? true : false) ? true : false) ? this != 3 : this == -1
+nested_false	Int64	3	false	((10 / this > 0 ? true : false) ? true : false) ? this != 3 : this == -1
+nested_error	Int64	0	error	((10 / this > 0 ? true : false) ? true : false) ? this != 3 : this == -1
+nested_else	Int64	-1	true	((10 / this > 0 ? true : false) ? true : false) ? this != 3 : this == -1
+nested_absorption	Int64	0	true	!((10 / this > 0 ? true : false) ? false : true) || true
+negated_condition	Int64	-2	true	!(10 / this > 0 ? true : false) ? 10 / this == -5 : false
+skipped_error	Int64	2	true	10 / this > 0 ? this == 2 : 1 / 0 == 2
+selected_error	Int64	-1	error	10 / this > 0 ? this == 2 : 1 / 0 == 2
+absorbed_condition	Int64	0	true	(1 / this == 1 && this != 0) ? 1 / this == 0 : true
+shared_absorption	Int64	0	true	((10 / this > 0 ? true : false) || true) ? true : false
+shared_branch	Int64	-2	false	(true ? (10 / this > 0 ? true : false) : false) ? true : false
+shared_comparison	Int64	0	error	((10 / this > 0 ? true : false) == false) ? true : false
+map_choice	Array Int64	#[1,2]	true	this.map(result, 10 / result > 0 ? true : false).all(v, v)
+map_choice_error	Array Int64	#[0]	error	this.map(result, 10 / result > 0 ? true : false).all(v, v)
+filter_choice	Array Int64	#[1,-1]	true	this.filter(v, 10 / v > 0 ? true : false).size() == 1
+filter_choice_error	Array Int64	#[0]	error	this.filter(v, 10 / v > 0 ? true : false).size() == 1
+key_not_captured	Int64	0	false	['other'].all(k, {'fixed': 1} == dyn({k: 1u}))
+key_control	Int64	0	true	['fixed'].all(k, {'fixed': 1} == dyn({k: 1u}))
+value_not_captured	Int64	0	false	['other'].all(v, {1: 'fixed'} == dyn({1u: v}))
+value_control	Int64	0	true	['fixed'].all(v, {1: 'fixed'} == dyn({1u: v}))
+nested_map_keys	Int64	0	false	['other'].all(a, [{'fixed':1}] == dyn([{a:1u}]))
+nested_map_values	Int64	0	false	['other'].all(b, [{1:'fixed'}] == dyn([{1u:b}]))
+propositions	Int64	1	true	(this > 0) == (this < 2)
+propositions_false	Int64	3	false	(this > 0) == (this < 2)
+different_propositions	Int64	3	true	(this > 0) != (this < 2)
+map_equality	Int64	0	true	{'a':1, 'b':2} == {'b':2, 'a':1}
+all_false_wins	Int64	0	true	[0,-1].all(i, 10 / i > 0) ? false : true
+exists_true_wins	Int64	0	true	[0,1].exists(i, 10 / i > 0) ? true : false
+all_error	Int64	0	error	[0,1].all(i, 10 / i > 0) ? false : true
+exists_error	Int64	0	error	[0,-1].exists(i, 10 / i > 0) ? true : false
+exists_one_error	Int64	0	error	[0,1].exists_one(i, 10 / i > 0) ? true : false
+exists_one_true	Int64	0	true	[-1,1].exists_one(i, 10 / i > 0) ? true : false
+exists_one_false	Int64	0	false	[1,2].existsOne(i, 10 / i > 0) ? true : false
+conditional_inequality	Int64	0	error	[true].all(i, 10 / this > 0) != false
+negated_quantifier	Int64	0	true	![0,-1].all(i, 10 / i > 0) ? true : false
+guarded_quantifier	Int64	0	error	[true].all(test, (10 / this > 0 ? test : false) || !test) ? true : false
+nested_guard_pos	Int64	2	false	![![!(10 / this > 0)].all(i, i)].all(i, i)
+nested_guard_neg	Int64	-1	true	![![!(10 / this > 0)].all(i, i)].all(i, i)
+nested_guard_zero	Int64	0	error	![![!(10 / this > 0)].all(i, i)].all(i, i)
+strict_all	Int64	0	error	[false,10 / this > 0].all(v, v)
+strict_exists	Int64	0	error	[true,10 / this > 0].exists(v, v)
+strict_one	Int64	2	true	[false,10 / this > 0].exists_one(v, v)
+strict_one_error	Int64	0	error	dyn([true,10 / this > 0]).exists_one(v, v)
+namespace_positive	Array Int64	#[1]	true	this.all(_root_, this.all(Nat, [Nat <= this[0] && _root_ <= this[0]].all(id, id)))
+namespace_negative	Array Int64	#[1, 2]	false	this.all(_root_, this.all(Nat, [Nat <= this[0] && _root_ <= this[0]].all(id, id)))
+map_div_true	Int64	2	true	[true].map(i, (10 / this > 0) ? true : false).all(j, j)
+map_div_false	Int64	-1	false	[true].map(i, (10 / this > 0) ? true : false).all(j, j)
+map_div_error	Int64	0	error	[true].map(i, (10 / this > 0) ? true : false).all(j, j)
+filter_div_empty	Int64	-1	true	[true].filter(i, (10 / this > 0) ? true : false).all(j, j)
+filter_div_error	Int64	0	error	[true].filter(i, (10 / this > 0) ? true : false).all(j, j)
+strict_map_error	Array Int64	#[1,0]	error	this.map(i, 10 / i > 0 ? true : false).exists(j, j)
+strict_filter_error	Array Int64	#[1,0]	error	this.filter(i, 10 / i > 0 ? true : false).exists(j, j > 0)
+select_before_map	Array Int64	#[1,0]	true	this.map(i, i != 0, 10 / i > 0 ? true : false).exists_one(j, j)
+map_then_filter	Array Int64	#[1,-1]	true	this.map(i, 10 / i > 0 ? true : false).filter(j, j).size() == 1
+map_div_index	Int64	-2	false	[true].map(i, 10 / this > 0 ? true : false)[0]
+map_div_member	Int64	0	error	true in [true].map(i, 10 / this > 0 ? true : false)
+filter_eq_empty	Int64	-1	true	[true].filter(i, 10 / this > 0 ? true : false) == []
+contains_mixed	Array Int64	#[1]	true	this.contains(1u)
+contains_negative	Array Int64	#[-1]	false	this.contains(18446744073709551615u)
+contains_text	Array String	#["alpha"]	false	this.contains('a')
+contains_nested	Array Int64	#[1]	true	[this].contains([1u])
+empty_seq_left	Array String	#[]	true	[] == this
+empty_seq_right	Array String	#[""]	false	this == []
+empty_dict_left	Std.HashMap String UInt32	{}	false	{} != this
+empty_dict_right	Std.HashMap String UInt32	.ofList [("x",0)]	true	this != {}
+empty_nested	Int64	0	false	[[]] == [['']]
+empty_indexed	Array String	#[]	true	this == [[]][0]
+empty_indexed_left	Array String	#["x"]	false	[[]][0] == this
+empty_indexed_error	Array String	#[]	error	this != [[]][1]
+empty_mapped	Array (Array String)	#[#[]]	true	this == [1].map(i, [])
+empty_mapped_left	Array (Array String)	#[]	false	[1].map(i, []) == this
+empty_filtered	Array (Array String)	#[#[]]	true	this == [[]].filter(i, i == [])
+empty_map_key	String	"x"	false	this in {}
+empty_map_key_conditional	String	"y"	true	!(this in (true ? {} : {}))
+empty_conditional	Array String	#[]	true	this == (true ? [] : [])
+empty_conditional_left	Array String	#["x"]	false	(false ? [] : []) == this
+empty_mapped_branch	Array (Array String)	#[#[]]	true	this == [[]].map(i, i == [] ? i : [])
+empty_mapped_entry	Array (Std.HashMap String (Array String))	#[.ofList [("k", #[])]]	true	[[]].map(i, {'k': i}) == this
+empty_body_only	Array String	#[]	false	[[]].filter(i, i == this) == []
+empty_body_only_left	Array String	#["value"]	true	[] == [[]].filter(i, i == this)
+empty_body_then_map	Array String	#[]	false	[[]].filter(i, i == this).map(i, i) == []
+empty_filtered_map	Array String	#["a"]	true	[] == [[]].map(i, i == this, i)
+empty_by_name	Array String	#[]	true	this == {'k': []}.k
+empty_by_name_left	Array String	#["x"]	false	{'k': []}.k == this
+empty_chained	Array String	#[]	true	this == dyn({'a': {'b': [[]]}}.a).b[0]
+empty_chained_miss	Array String	#[]	error	{'a': {'b': [[]]}}.a.c[0] == this
+empty_map_item	Std.HashMap String Int64	{}	true	this in [{}]
+empty_map_item_dyn	Std.HashMap String Int64	.ofList [("x",0)]	false	this in dyn([{}])
+empty_map_item_nested	Std.HashMap String Int64	{}	true	this in dyn(dyn([{}]))
+empty_map_item_branch	Std.HashMap String Int64	.ofList [("k",1)]	false	this in dyn(this.size() > 0 ? [] : ([{}]))
+nested_filters	Array String	#[]	false	[[]].filter(i, [i] == [[]].filter(j, j == this)) == []
+nested_filters_left	Array String	#["v"]	true	[] == [[]].filter(i, [i] == [[]].filter(j, j == this))
+triple_filters	Array String	#["v"]	true	[[]].filter(i, [i] == [[]].filter(j, [j] == [[]].filter(k, k == this))) == []
+nested_map_body	Array String	#[]	false	[[]].filter(i, [i] == [[]].map(j, j == this, j)).map(i, i) == []
+nested_map_body_left	Array String	#["v"]	true	[] == [[]].filter(i, [i] == [[]].map(j, j == this, j)).map(i, i)
+selected_map	Array String	#[]	true	this == dyn({'a': {'k': [[]].map(i, i)}}.a).k[0]
+selected_map_left	Array String	#["v"]	false	{'a': {'k': [[]].map(i, i)}}.a.k[0] == this
+nullable_hit	String	"x"	true	(this != '' ? (this == 'x' ? dyn(null) : this) : this) == null
+nullable_fallthrough	String	""	false	(this != '' ? (this == 'x' ? dyn(null) : this) : this) == null
+nullable_miss	String	"a"	false	(this != '' ? (this == 'x' ? dyn(null) : this) : this) == null
+nullable_wrapped	String	"x"	false	dyn(dyn((this != '' ? (this == 'x' ? dyn(null) : this) : this))) != null
+nullable_wrapped_other	String	"a"	true	dyn(dyn((this != '' ? (this == 'x' ? dyn(null) : this) : this))) != null
+nullable_reversed	String	"a"	true	null == dyn(this == '' ? this : dyn(this == 'x' ? this : null))
+nullable_both_left	String	""	true	dyn(this == '' ? (this == 'y' ? null : this) : (this == 'x' ? this : null)) != null
+nullable_both_right	String	"z"	false	dyn(this == '' ? (this == 'y' ? null : this) : (this == 'x' ? this : null)) != null
+nested_combined_filters_empty	Array String	#[]	true	[[]].filter(i, [] == [[]].filter(j, [i] == [j] && j == this)) == []
+nested_combined_filters_nonempty	Array String	#["v"]	false	[[]].filter(i, [] == [[]].filter(j, [i] == [j] && j == this)) == []
+nested_map_index_empty	Array String	#[]	true	[[]].map(i, [i] == [[]].map(j, j == this, j), i)[0] == this
+nested_map_index_nonempty	Array String	#["v"]	error	[[]].map(i, [i] == [[]].map(j, j == this, j), i)[0] == this
+nested_filter_index_empty	Array String	#[]	true	this == [[]].filter(i, [i] == [[]].filter(j, j == this))[0]
+nested_filter_index_nonempty	Array String	#["v"]	error	this == [[]].filter(i, [i] == [[]].filter(j, j == this))[0]
+mixed_demand	Array Int64	#[]	true	[[]].filter(i, i == this && [i] == dyn([[1u]])) == []
+mixed_demand_first	Array Int64	#[]	true	[[]].filter(i, [i] == dyn([[1u]]) && i == this) == []
+mixed_demand_left	Array Int64	#[]	true	[[]].filter(i, this == i && dyn([[1u]]) == [i]) == []
+mixed_demand_left_first	Array Int64	#[]	true	[] == [[]].filter(i, dyn([[1u]]) == [i] && this == i)
+map_demand	Array Int64	#[]	true	[[]].filter(i, i == this && {'a': i} == dyn({'a': [1u]})) == []
+map_demand_first	Array Int64	#[]	true	[[]].filter(i, {'a': i} == dyn({'a': [1u]}) && i == this) == []
+map_demand_left	Array Int64	#[]	true	[[]].filter(i, this == i && dyn({'a': [1u]}) == {'a': i}) == []
+map_demand_left_first	Array Int64	#[]	true	[] == [[]].filter(i, dyn({'a': [1u]}) == {'a': i} && this == i)
+map_iterator	Std.HashMap String Int64	{}	true	[{}].filter(i, i == this && [i] == dyn([{'k': 1u}])) == []
+map_iterator_first	Std.HashMap String Int64	{}	true	[{}].filter(i, [i] == dyn([{'k': 1u}]) && i == this) == []
+map_iterator_left	Std.HashMap String Int64	{}	true	[{}].filter(i, this == i && dyn([{'k': 1u}]) == [i]) == []
+map_iterator_left_first	Std.HashMap String Int64	{}	true	[] == [{}].filter(i, dyn([{'k': 1u}]) == [i] && this == i)
+map_iterator_match	Std.HashMap String Int64	{}	false	[{}].filter(i, i == this && [i] == dyn([{}])) == []
+comp_demand	Array Int64	#[]	true	[[]].filter(i, i == this && [0].map(j, i) == dyn([[1u]])) == []
+filter_demand	Array Int64	#[]	true	[[]].filter(i, i == this && [i].filter(j, true) == dyn([[1u]])) == []
+selected_demand	Array Int64	#[]	true	[[]].filter(i, i == this && {'a': i}.a == dyn([1u])) == []
+indexed_demand	Array Int64	#[]	true	[[]].filter(i, i == this && [i][0] == dyn([1u])) == []
+mixed_demand_match	Array Int64	#[]	false	[[]].filter(i, i == this && [i] == dyn([[]])) == []
+sibling_list	Array Int64	#[]	true	[[]].filter(i, i == this && [[], i] == dyn([[], [1u]])) == []
+sibling_map	Array Int64	#[]	true	[[]].filter(i, i == this && {'a': [], 'b': i} == dyn({'a': [1u], 'b': [2u]})) == []
+sibling_branch	Array Int64	#[]	true	[[]].filter(i, i == this && (false ? [] : i) == dyn([1u])) == []
+sibling_concat	Array Int64	#[]	true	[[]].filter(i, i == this && (i + []) == dyn([1u])) == []
+nested_demand	Array Int64	#[]	true	[[]].filter(i, i == this && [i].map(k, [k]) == dyn([[[1u]]])) == []
+sibling_map_result	Array Int64	#[]	false	[[[]].map(i, i == this, i)[0], [].map(j, j)] == dyn([[1u], [2u]])
+sibling_filter	Array Int64	#[]	true	[[]].filter(i, i == this && [i, [].filter(k, k == dyn(1u))] == dyn([[1u], [2u]])) == []
+filtered_value	Array Int64	#[]	true	[[]].filter(i, i == this && {'x': [i].filter(j, j == this)} == dyn({'x': [[1u]]})) == []
+conditional_value	Array Int64	#[]	true	[[]].filter(i, i == this && (i == [] ? [] : i) == dyn([1u])) == []
+float_key	Float32	1.5	true	this == 1.5 || dyn({})[dyn(this)] == 'x'
+empty_double	Float	0.0	true	this == 0.0 || {}[dyn(this)] == 'x'
+empty_double_miss	Float	1.5	error	this == 0.0 || {}[dyn(this)] == 'x'
+empty_double_fraction	Float	1.5	true	this == 1.5 || {}[dyn(this)] == 'x'
+empty_double_fraction_miss	Float	0.0	error	this == 1.5 || {}[dyn(this)] == 'x'
+empty_double_integral	Float	1.0	true	this == 1.0 || {}[dyn(this)] == 'x'
+empty_double_integral_miss	Float	0.0	error	this == 1.0 || {}[dyn(this)] == 'x'
+empty_double_right	Float	1.5	true	{}[dyn(this)] == 'x' || this == 1.5
+sibling_filters	Int64	1	true	[[].filter(i, i == this), [].filter(j, j == dyn(1u))].size() == 2
+sibling_filters_rev	Int64	1	true	[[].filter(j, j == dyn(1u)), [].filter(i, i == this)].size() == 2
+sibling_values	Int64	1	true	{'a': [].filter(i, i == this), 'b': [].filter(j, j == dyn(1u))}.size() == 2
+sibling_values_rev	Int64	1	true	{'b': [].filter(j, j == dyn(1u)), 'a': [].filter(i, i == this)}.size() == 2
+sibling_arms	Int64	1	true	(this > 0 ? [].filter(i, i == this) : [].filter(j, j == dyn(1u))).size() == 0
+sibling_arms_rev	Int64	1	true	(this > 0 ? [].filter(j, j == dyn(1u)) : [].filter(i, i == this)).size() == 0
+sibling_transforms	Int64	1	true	[[].map(i, i == this, i), [].map(j, j == dyn(1u), j)].size() == 2
+nested_siblings	Int64	1	true	[[[].filter(i, i == this)], [[].filter(j, j == dyn(1u))]].size() == 2
+sibling_append	Int64	1	true	([].filter(i, i == this) + [].filter(j, j == dyn(1u))) == []
+all_double_keys	Float	1.5	true	{}.all(k, k == dyn(this))
+exists_double_keys	Float	1.5	false	{}.exists(k, k == dyn(this))
+one_double_keys	Float	1.5	false	{}.exists_one(k, k == dyn(this))
+filter_double_keys	Float	1.5	true	{}.filter(k, k == dyn(this)).size() == 0
+map_double_keys	Float	1.5	true	{}.map(k, k == dyn(this)).size() == 0
+in_dyn_double_keys	Float	1.5	false	dyn(this) in {}
+in_double_keys	Float	1.5	false	this in {}
+all_float_keys	Float32	1.5	true	{}.all(k, k == dyn(this))
+exists_float_keys	Float32	1.5	false	{}.exists(k, k == dyn(this))
+one_float_keys	Float32	1.5	false	{}.exists_one(k, k == dyn(this))
+filter_float_keys	Float32	1.5	true	{}.filter(k, k == dyn(this)).size() == 0
+map_float_keys	Float32	1.5	true	{}.map(k, k == dyn(this)).size() == 0
+in_dyn_float_keys	Float32	1.5	false	dyn(this) in {}
+in_float_keys	Float32	1.5	false	this in {}
+filtered_keys	Float	1.0	true	{}.map(k, k == dyn(this), k).size() == 0
+dyn_keys	Float32	1.5	true	dyn(dyn({})).filter(k, k == dyn(this)).size() == 0
+branch_keys	Float	1.5	true	(this == 1.5 ? {} : {}).map(k, k == dyn(this)).size() == 0
+key_sequence	Float	1.5	true	[{}.filter(k, k == dyn(this)), [].filter(i, i == dyn(this))].size() == 2
+key_sequence_rev	Float32	1.5	true	[[].filter(i, i == dyn(this)), {}.filter(k, k == dyn(this))].size() == 2
+both_matches	String	"abc"	true	matches(this, '^a') && this.matches('c$')
+both_sizes	String	"é😊"	true	size(this) == 2 && this.size() == 2
+both_sizes_wrong	String	"a"	false	size(this) == 2 && this.size() == 2
+matches_first_fails	String	"bc"	false	matches(this, '^a') && this.matches('c$')
+matches_last_fails	String	"ab"	false	matches(this, '^a') && this.matches('c$')
+nested_key_use	Float	1.5	true	{}.all(k, k == dyn(this) && k in {})
+key_as_entry	Float	1.5	true	{}.map(k, {k: k == dyn(this)}).size() == 0
+rigid_keys	Float	1.5	true	[{}.filter(k, k == dyn(this)), [this]].size() == 2
+rigid_keys_rev	Float32	1.5	true	[[this], {}.filter(k, k == dyn(this))].size() == 2
+disjoint_siblings	Float	1.5	true	[[].filter(i, i == this), [].filter(j, j == 'x')].size() == 2
+mixed_key_use	Float	1.5	false	{}.exists(k, k == dyn(this) && k == 'x')
+iterated_arms	Int64	1	true	[(this == 0 ? [] : []).filter(i, i == this), (this > 0 ? [] : []).filter(j, j == dyn(1u))].size() == 2
+fallible_empty	Float	1.5	error	(1 / 0 == 0 ? {} : {}).filter(k, k == dyn(this)).size() == 0
+rigid_arms	Float	1.5	true	[(this == 1.5 ? {} : {}).filter(k, k == dyn(this)), [this]].size() == 2
+deep_double_key	Float	1.5	true	[{}].all(m, m.all(k, k == dyn(this)))
+deep_nested	Float	1.5	true	[[{}].filter(i, i.all(k, k == dyn(this))), [{}].filter(j, j.all(k, k == dyn(1u)))].size() == 2
+indexed_arm	Int64	1	error	this == (this > 0 ? [][0] : this)
+unselected_index	Int64	0	true	this == (this > 0 ? [][0] : this)
+selected_key	Int64	0	error	(this > 0 ? this : {}.k) == this
+unselected_key	Int64	1	true	(this > 0 ? this : {}.k) == this
+indexed_transform	Int64	1	true	this == (false ? [].map(i, i)[0] : this)
+indexed_sibling	Int64	1	true	[[].filter(i, i == this), (false ? [][0] : [].filter(j, j == dyn(1u)))].size() == 2
+selected_empty_map	Float32	1.5	true	{'a': {}, 'b': {}}.a.all(k, k == dyn(this))
+empty_map_array	Float32	1.5	true	this == 1.5 || [{}][0][dyn(this)] == 0
+empty_map_array_miss	Float32	0.0	error	this == 1.5 || [{}][0][dyn(this)] == 0
+sibling_live	Int64	1	false	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs == [this])
+sibling_needle	Int64	1	false	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, this in xs)
+sibling_member	Int64	1	false	[this] in [[].filter(i, i == 'x'), [].filter(j, j == this)]
+sibling_nested	Int64	1	false	([[].filter(i, i == 'x'), [].filter(j, j == this)]).exists(xs, [this] == xs)
+sibling_live_rev	Int64	1	false	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs == [this])
+sibling_needle_rev	Int64	1	false	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, this in xs)
+sibling_member_rev	Int64	1	false	[this] in [[].filter(j, j == this), [].filter(i, i == 'x')]
+sibling_nested_rev	Int64	1	false	([[].filter(j, j == this), [].filter(i, i == 'x')]).exists(xs, [this] == xs)
+structural_hint	Int64	1	false	[[].filter(i, [i, 'x'].size() == 2)].all(xs, xs == dyn([this]))
+sibling_table	Int64	1	false	{'a': [].filter(i, i == 'x'), 'b': [].filter(j, j == this)}.a == [this]
+live_sibling_branch	Int64	1	false	(this > 0 ? [].filter(i, i == 'x') : [].filter(j, j == dyn(this))) == [this]
+empty_live	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this), [this]].exists(xs, this in xs)
+null_keys	Int64	1	true	{}.all(k, k != null)
+null_filter	Int64	1	true	[].filter(i, i != null).size() == 0
+null_index	Int64	1	error	[][0] != null
+null_keys_eq	Int64	1	true	{}.all(k, k == null)
+null_filter_eq	Int64	1	true	[].filter(i, i == null).size() == 0
+null_index_eq	Int64	1	error	[][0] == null
+null_keys_rev	Int64	1	true	{}.all(k, null != k)
+null_filter_rev	Int64	1	true	[].filter(i, null != i).size() == 0
+null_index_rev	Int64	1	error	null != [][0]
+null_keys_eq_rev	Int64	1	true	{}.all(k, null == k)
+null_filter_eq_rev	Int64	1	true	[].filter(i, null == i).size() == 0
+null_index_eq_rev	Int64	1	error	null == [][0]
+null_key_dyn	Int64	1	true	dyn({}).all(k, dyn(k) != dyn(null))
+null_in_map	Int64	1	error	dyn(null) == {}['a']
+null_miss_masked	Int64	1	true	[][0] != null || this == 1
+null_miss_unmasked	Int64	1	error	dyn(null) == dyn([][0]) || this == 2
+null_second	Int64	1	true	[].filter(i, i != null && i == dyn(this)).size() == 0
+null_after_empty	Int64	1	error	[].filter(i, i != null)[0] == null
+member_large_map	UInt32	4294967295	true	this in {4294967295u: true}
+member_large_dyn	UInt32	0	false	this in dyn(dyn([4294967295u]))
+member_dyn_map	UInt32	4294967295	true	this in dyn({dyn(4294967295u): false})
+member_small_min	Int32	-2147483648	true	this in dyn([-2147483648, 2147483647])
+member_small_max	Int32	2147483647	true	this in dyn(dyn({-2147483648: 0, 2147483647: 1}))
+member_value	UInt32	1	true	this in {1u: 4294967296u}
+ordered_sibling	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, this < v))
+ordered_left_lt	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, v < this))
+ordered_right_le	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, this <= v))
+ordered_left_le	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, v <= this))
+ordered_right_gt	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, this > v))
+ordered_left_gt	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, v > this))
+ordered_right_ge	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, this >= v))
+ordered_left_ge	Int64	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, v >= this))
+ordered_rev_right_lt	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, this < v))
+ordered_rev_left_lt	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, v < this))
+ordered_rev_right_le	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, this <= v))
+ordered_rev_left_le	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, v <= this))
+ordered_rev_right_gt	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, this > v))
+ordered_rev_left_gt	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, v > this))
+ordered_rev_right_ge	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, this >= v))
+ordered_rev_left_ge	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == 'x')].all(xs, xs.all(v, v >= this))
+ordered_real_lt	Int64	1	true	[[].filter(i, i == 'x'), [2]].all(xs, xs.all(v, this < v))
+ordered_real_gt	Int64	3	false	[[2], [].filter(i, i == 'x')].all(xs, xs.all(v, v > this))
+ordered_live_string	String	"a"	true	[[].filter(i, i == 0), [].filter(j, j == this)].all(xs, xs.all(v, this <= v))
+ordered_promoted	Int32	1	true	[[].filter(i, i == 'x'), [].filter(j, j == this)].all(xs, xs.all(v, v >= this))
+ordered_error	Int64	1	error	[].filter(i, i == dyn('x'))[0] > this
+nested_null_hint	Int64	1	true	[].filter(i, [i] == [null]).size() == 0
+map_null	Int64	1	true	[].map(i, null).size() == 0
+map_list_null	Int64	1	true	[].map(i, [null]).size() == 0
+null_list_empty	Int64	1	false	[null] == []
+empty_null_list	Int64	1	true	[] != [null]
+null_key_nested	Int64	1	true	{}.all(k, [k] == [null])
+null_key_filtered	Int64	1	true	{}.filter(k, [k] == [null]).size() == 0
+null_key_reverse	Int64	1	false	{}.exists(k, [null] != [k])
+nested_null_map	Int64	1	true	{}.all(k, {'x': k} == {'x': null})
+map_table_null	Int64	1	true	[].map(i, {'k': null}).size() == 0
+nested_null_eq	Int64	1	false	[[null]] == [[]]
+null_lists	Int64	1	true	[null] == [null]
+table_null_eq	Int64	1	false	{'a': null} == {}
+null_member	Int64	1	true	null in [null]
+nested_null_mask	Int64	1	true	[][0] == null || [null].size() == 1
+nonempty_null_map	Int64	1	true	[1].map(i, null).size() == 1
+empty_null_index	Int64	1	error	[].map(i, null)[0] == null
+null_key_table	Int64	1	true	{}.filter(k, {'k': [k]} == {'k': [null]}).size() == 0
+null_live_hint	Int64	1	true	[[].filter(i, [i] == [dyn(null)])].all(xs, xs.all(v, v > this))
+null_map_transform	Int64	1	true	{}.map(k, null).size() == 0
+null_if	Int64	1	true	(this > 0 ? [] : [null]) == []
+empty_null_member	Int64	1	false	null in []
+null_index_read	Int64	1	true	[null][0] == null
+null_key_outside	Int64	1	false	{}.filter(k, true) == [null]
+null_first_comparison	Int64	1	true	[[]].all(xs, xs.all(v, [v] == [null]))
+null_first_eq	Int64	1	true	([null] + []) == [null]
+empty_null_outside	Int64	1	true	[null] != {}.filter(k, k != null)
+null_list_value	Int64	1	true	[null].all(i, i == null)
+null_key_list_result	Int64	1	false	{}.filter(k,true) == [[null]]
+null_key_map_result	Int64	1	false	{}.map(k,k) == [[null]]
+null_key_indirect	Int64	1	true	[{}].all(m, m.all(k, [k] == [null]))
+null_key_indirect_rev	Int64	1	true	[{}].all(m, m.all(k, [null] != [k]))
+null_order_live	Int64	1	true	[[]].all(xs, xs.all(v, [v] == [dyn(null)] && v < this))
+null_indirect_table	Int64	1	true	[{}].all(m, m.all(k, {'x':[k]} == {'x':[null]}))
+null_in_filtered	Int64	1	false	null in [].filter(i, i == dyn('x'))
+null_in_keys	Int64	1	false	null in {}.filter(k, true)
+nested_null_in_keys	Int64	1	false	[null] in {}.map(k, [k])
+nullable_keys	Int64	1	true	[{}].all(m, m.all(k, null in [k]))
+null_null_list	Int64	1	true	[null] in [[null]]
+null_pair	Int64	1	true	{'a': null} == {'a': null}
+null_lookup	Int64	1	true	{'a': null}['a'] == null
+null_in_empty_map	Int64	1	false	null in {}
+ordered_self	Int64	1	true	[[].filter(i, i == [1]), [].filter(j, j == this)].all(xs, xs.all(v, v <= v))
+ordered_self_lt	Int64	1	true	[[].filter(i, i == [1]), [].filter(j, j == this)].all(xs, xs.all(v, v < v))
+ordered_self_ge	Int64	1	true	[[].filter(i, i == [1]), [].filter(j, j == this)].all(xs, xs.all(v, v >= v))
+ordered_self_gt	Int64	1	true	[[].filter(i, i == [1]), [].filter(j, j == this)].all(xs, xs.all(v, v > v))
+ordered_self_rev	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == [1])].all(xs, xs.all(v, v <= v))
+ordered_self_rev_lt	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == [1])].all(xs, xs.all(v, v < v))
+ordered_self_rev_ge	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == [1])].all(xs, xs.all(v, v >= v))
+ordered_self_rev_gt	Int64	1	true	[[].filter(j, j == this), [].filter(i, i == [1])].all(xs, xs.all(v, v > v))
+ordered_unbound	Int64	1	true	[[]].all(xs, xs.all(v, v > v))
+ordered_map_hint	Int64	1	true	[[].filter(i, i == {'k': 1}), [].filter(j, j == this)].all(xs, xs.all(v, v <= v))
+ordered_pair	Int64	1	true	[[]].all(xs, [[]].all(ys, xs.all(a, ys.all(b, a < b))))
+ordered_pair_reversed	Int64	1	true	[[]].all(xs, [[]].all(ys, xs.all(a, ys.all(b, b >= a))))
+ordered_pair_hint	Int64	1	true	[[].filter(i, i == [1]), [].filter(j, j == this)].all(xs, [[]].all(ys, xs.all(a, ys.all(b, a < b))))
+ordered_key	Int64	1	true	[{}].all(m, m.all(k, k >= k))
+nested_null_storage	Int64	1	true	[[]].all(xs, xs != [[null]] && [xs, [[this]]].size() == 2)
+nested_null_storage_rev	Int64	1	true	[[]].all(xs, [xs, [[this]]].size() == 2 && [[null]] != xs)
+nested_null_value	Int64	1	true	[[]].all(xs, xs != [[null]] && {'a': xs, 'b': [[this]]}.size() == 2)
+nested_null_value_rev	Int64	1	true	[[]].all(xs, {'a': [[this]], 'b': xs}.size() == 2 && [[null]] != xs)
+nested_null_map_hint	Int64	1	true	[{}].all(m, m != {'x': [null]} && [m, {'x': [this]}].size() == 2)
+nested_null_map_hint_rev	Int64	1	true	[{}].all(m, [{'x': [this]}, m].size() == 2 && {'x': [null]} != m)
+nested_null_index	Int64	1	true	[[]].all(xs, xs != [[null]] && [xs, [[this]]][1][0][0] == this)
+nested_null_deeper	Int64	1	true	[[]].all(xs, xs != [{'x': [null]}] && [xs, [{'x': [this]}]].size() == 2)
+nested_null_dynamic	Int64	1	true	[[]].all(xs, dyn([[null]]) != xs && [xs, [[this]]].size() == 2)
+computed_null	Int64	1	false	[null][0] == this
+computed_null_rev	Int64	1	true	this != [null][0]
+computed_null_ne	Int64	1	true	[null][0] != this
+computed_null_eq_rev	Int64	1	false	this == [null][0]
+computed_null_err	Int64	1	error	[null][1] == this
+computed_null_err_ne	Int64	1	error	this != [null][1]
+computed_null_twice	Int64	1	true	[null][0] == [null][0]
+computed_null_twice_ne	Int64	1	false	[null][0] != [null][0]
+computed_null_literal	Int64	1	true	[null][0] == null
+computed_null_literal_rev	Int64	1	false	null != [null][0]
+computed_null_right_miss	Int64	1	error	[null][0] == [null][1]
+computed_null_left_miss	Int64	1	error	[null][1] != [null][0]
+computed_null_guard	Int64	1	error	[null][0] != [this][1]
+computed_null_guard_rev	Int64	1	error	[this][1] == [null][0]
+computed_null_map	Int64	1	false	[1].map(i, null)[0] == this
+computed_null_filtered	Int64	1	true	this != [null].filter(k, true)[0]
+computed_null_if	Int64	1	false	(true ? [null][0] : null) == this
+computed_null_if_miss	Int64	1	error	(true ? [null][1] : null) != this
+computed_null_if_skip	Int64	1	true	(false ? [null][1] : null) != this
+computed_null_cond	Int64	1	true	(this > 0 ? dyn(null) : this) == [null][0]
+computed_null_dyn	Int64	1	true	dyn(dyn([null][0])) != dyn(this)
+computed_null_omit	Int64	1	true	[null][1] == this || this > 0
+computed_null_lookup	Int64	1	true	{'k': null}.k != this
+computed_null_lookup_err	Int64	1	error	this == {'k': null}.missing
+computed_null_lookup_mask	Int64	1	false	this == {'k': null}.missing && false
+null_list_leaf	Int64	1	true	[[]].all(xs, xs != [null] && [xs, [[this]]].size() == 2)
+null_map_leaf	Int64	1	true	[[]].all(xs, [[{'x': this}], xs].size() == 2 && dyn([null]) != xs)
+null_map_list_leaf	Int64	1	true	[{}].all(m, m != {'x': null} && [m, {'x':[this]}].size() == 2)
+null_deep_leaf	Int64	1	true	[[]].all(xs, xs != [[null]] && [xs, [[[this]]]].size() == 2)
+null_index_storage	Int64	1	error	[[]].all(xs, xs != [[null]] && [xs[0], [this]].size() == 2)
+null_index_mask	Int64	1	true	[[]].all(xs, [xs[0], [this]].size() == 2 || xs != dyn([[null]]))
+null_select_storage	Int64	1	error	[{}].all(m, m != {'x':[null]} && [m.x, [this]].size() == 2)
+null_select_mask	Int64	1	true	[{}].all(m, [m.x, [this]].size() == 2 || m != dyn({'x':[null]}))

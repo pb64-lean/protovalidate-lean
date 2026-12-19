@@ -364,15 +364,18 @@ instance (native : Primitives.Native) : Binary native .equal String String Bool 
   run a b := some (a == b)
   correct a b := by rw [Primitives.string_equal]; exact RepresentsValue.some _
 
-/-- A null literal is its own scalar, independent of the opposite operand. -/
-inductive NullValue where
-  | null
-
 instance : Reflect NullValue := ⟨fun _ => .null⟩
 
 def isNull : Value → Bool
   | .null => true
   | _ => false
+
+theorem isNull_literal : isNull (reflect NullValue.null) = true := rfl
+
+theorem equalAt_null (native : Primitives.Native) (n : Nat) (v : Value) :
+    Primitives.equalAt native (n + 1) .null v = .ok (isNull v) ∧
+    Primitives.equalAt native (n + 1) v .null = .ok (isNull v) := by
+  cases v <;> exact ⟨rfl, rfl⟩
 
 instance (native : Primitives.Native) [Reflect α] : Binary native .equal α NullValue Bool where
   run a _ := some (isNull (reflect a))

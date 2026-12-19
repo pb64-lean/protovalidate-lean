@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+import "buf/validate/validate.proto";
+
+// No package. Message names can match kind flags and fields can match enum helpers.
+message duration {
+  uint32 n = 1;
+}
+
+message timestamp {
+  uint32 n = 1;
+}
+
+message Methods {
+  uint32 toInt32 = 1;
+  int64 fromInt32 = 2;
+}
+
+message Carriers {
+  duration d = 1;
+  timestamp t = 2;
+  Methods methods = 3;
+
+  option (buf.validate.message).cel = {
+    id: "period"
+    expression: "[this.d][0].n == 0u"
+  };
+  option (buf.validate.message).cel = {
+    id: "clock"
+    expression: "[this.t][0].n == 0u"
+  };
+  option (buf.validate.message).cel = {
+    id: "methods_ok"
+    expression: "this.methods.toInt32 == 0u && this.methods.fromInt32 > -1"
+  };
+}

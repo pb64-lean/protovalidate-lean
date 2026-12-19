@@ -7,6 +7,15 @@ public section
 
 namespace Cel.Semantics.Time
 
+theorem duration_int_preserves (d : Cel.Duration) :
+    (Cel.Conversion.convert? (β := Int64) d).map Int64.toInt = some (durationInt d.toTotalNanos) := by
+  change some (Int64.ofIntClamp d.toTotalNanos).toInt = _
+  generalize d.toTotalNanos = n
+  unfold durationInt durationChecked Int64.ofIntClamp
+  simp only [Int64.toInt_minValue, Int64.toInt_maxValue]
+  repeat' split
+  all_goals simp [Int64.toInt_maxValue] <;> omega
+
 theorem timestamp_normalization (n : Int)
     (h : google.protobuf.Timestamp.inRange n = true) :
     (google.protobuf.Timestamp.ofTotalNanos n).toTotalNanos = n := by
@@ -34,6 +43,14 @@ theorem duration_normalization (n : Int)
     hs, hn]
   have := Int.tmod_add_mul_tdiv n 1000000000
   omega
+
+theorem duration_adapt_preserves (d : Cel.Duration) :
+    d.asCEL.toTotalNanos = durationInt d.toTotalNanos := by
+  unfold google.protobuf.Duration.asCEL
+  rw [duration_normalization]
+  · exact Option.some.inj (duration_int_preserves d)
+  · simp only [google.protobuf.Duration.inRange, Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨d.celNanos.le_toInt, d.celNanos.toInt_lt⟩
 
 private theorem timestamp_checked (n : Int) :
     (if google.protobuf.Timestamp.inRange n then

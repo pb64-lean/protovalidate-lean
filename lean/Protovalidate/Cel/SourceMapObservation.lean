@@ -52,20 +52,37 @@ theorem MapObservation.index_represents (native : Primitives.Native)
   exact mapLookup_represents native (KeyEquality.correct (native := native)) key observation.entries
 
 theorem MapObservation.membership_represents (native : Primitives.Native)
-    [BEq α] [Hashable α] [Reflect α] [Reflect β] [Reflect γ] [MembershipEquality native γ α]
+    [BEq α] [Hashable α] [Reflect α] [Reflect β] [Reflect γ] [MapProbe native γ α]
     {value : Std.HashMap α β} (observation : MapObservation value) (key : γ) :
-    RepresentsValue (some ((value.toList.map Prod.fst).any (MembershipEquality.compare (native := native) key)))
+    RepresentsValue (some ((value.toList.map Prod.fst).any (MapProbe.matchesKey (native := native) key)))
       (Source.membership native (reflect key)
         (.map (observation.entries.map fun (key, contents) => (reflect key, reflect contents)))) := by
-  have same : (observation.entries.map Prod.fst).any (MembershipEquality.compare (native := native) key) =
-      (value.toList.map Prod.fst).any (MembershipEquality.compare (native := native) key) :=
+  have same : (observation.entries.map Prod.fst).any (MapProbe.matchesKey (native := native) key) =
+      (value.toList.map Prod.fst).any (MapProbe.matchesKey (native := native) key) :=
     (observation.permutation.map Prod.fst).any_eq
-  simp only [Source.membership, Source.elements, List.map_map, Function.comp_def,
-    bind, Except.bind]
-  have reflectedKeys : observation.entries.map (fun entry => reflect entry.1) =
-      (observation.entries.map Prod.fst).map reflect := by simp [List.map_map]
-  rw [reflectedKeys, any_keyEqual_reflect, same]
-  exact RepresentsValue.some _
+  rw [← same]
+  generalize observation.entries = entries
+  induction entries with
+  | nil =>
+    simp only [Source.membership, List.map_nil, mapIndex_nil, List.any_nil]
+    exact RepresentsValue.some _
+  | cons entry entries ih =>
+    rcases entry with ⟨k, v⟩
+    simp only [Source.membership, List.map_cons, MapProbe.step, List.any_cons] at ih ⊢
+    cases MapProbe.matchesKey (native := native) key k <;>
+      simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_or, Bool.true_or]
+    · exact ih
+    · exact RepresentsValue.some _
+
+/-- The floating-point probe works for every numeric key width. Its
+comparison is derived from source indexing, including failed conversions. -/
+theorem double_membership_represents (native : Primitives.Native)
+    [BEq κ] [Hashable κ] [Reflect κ] [NumericView κ] [Reflect β]
+    (key : Float) (m : Std.HashMap κ β) :
+    RepresentsValue (some ((m.toList.map Prod.fst).any fun k =>
+      Cel.Numeric.doubleKeyEqual key (NumericView.value k)))
+      (Source.membership native (reflect key) (reflect m)) :=
+  (MapObservation.direct m).membership_represents native key
 
 def MapObservation.insert [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
     {value : Std.HashMap α β} (observation : MapObservation value) (key : α) (contents : β) :
@@ -237,10 +254,134 @@ structure ObservedMap (α β : Type) [BEq α] [Hashable α] where
 instance [BEq α] [Hashable α] [Reflect α] [Reflect β] : Reflect (ObservedMap α β) where
   reflect value := .map (value.observation.entries.map fun entry => (reflect entry.1, reflect entry.2))
 
+section
+open Primitives
+
+private theorem allM_of_map (xs : List α) (f : α → β) (p : β → Except Fault Bool) (q : α → Bool)
+    (agree : ∀ x ∈ xs, p (f x) = .ok (q x)) : (xs.map f).allM p = .ok (xs.all q) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.forall_mem_cons] at agree
+    cases h : q x <;> simp [List.allM_cons, agree.1, ih agree.2, h, bind, Except.bind, pure, Except.pure]
+
+private theorem mapM_of_map (xs : List α) (f : α → β) (p : β → Except Fault γ) (q : α → γ)
+    (agree : ∀ x ∈ xs, p (f x) = .ok (q x)) : (xs.map f).mapM p = .ok (xs.map q) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.forall_mem_cons] at agree
+    simp [List.mapM_cons, agree.1, ih agree.2, bind, Except.bind, pure, Except.pure]
+
+/-- Expose the key count and the matching value separately. Both
+observations commute with permutations of the stored entries. -/
+theorem mapMatches_expand (a : List (κ × α)) (b : List (ι × β))
+    (keys : κ → ι → Bool) (values : α → β → Bool) :
+    Cel.mapMatches a b keys values = a.all fun x =>
+      b.countP (fun y => keys x.1 y.1) == 1 &&
+      b.any (fun y => keys x.1 y.1 && values x.2 y.2) := by
+  have one (l : List Bool) : (l == [true]) = (l.length == 1 && l.any id) := by
+    match l with
+    | [] | [_] | _::_::_ => simp
+  simp only [Cel.mapMatches, one]
+  congr 1
+  funext x
+  have len : (b.filterMap fun y => if keys x.1 y.1 then some (values x.2 y.2) else none).length =
+      b.countP (fun y => keys x.1 y.1) := by
+    induction b with
+    | nil => rfl
+    | cons y ys ih =>
+      cases h : keys x.1 y.1 <;> simp [h, ih]
+  rw [len,List.any_filterMap]
+  congr 2
+  funext y
+  cases h : keys x.1 y.1 <;> simp
+
+private theorem mapMatches_perm {xs xs' : List (κ × α)} {ys ys' : List (ι × β)}
+    (px : xs.Perm xs') (py : ys.Perm ys') (keys : κ → ι → Bool) (values : α → β → Bool) :
+    Cel.mapMatches xs ys keys values = Cel.mapMatches xs' ys' keys values := by
+  simp only [mapMatches_expand, px.all_eq, py.countP_eq, py.any_eq]
+
+private theorem mapMatches_correct [Reflect κ] [Reflect ι] [Reflect α] [Reflect β]
+    (xs : List (κ × α)) (ys : List (ι × β)) (keyEq valueEq : Value → Value → Except Fault Bool)
+    (keys : κ → ι → Bool) (values : α → β → Bool)
+    (agree : ∀ x ∈ xs, ∀ y ∈ ys, keyEq (reflect x.1) (reflect y.1) = .ok (keys x.1 y.1) ∧
+      valueEq (reflect x.2) (reflect y.2) = .ok (values x.2 y.2)) :
+    Primitives.mapMatches (xs.map fun x => (reflect x.1, reflect x.2))
+      (ys.map fun y => (reflect y.1, reflect y.2)) keyEq valueEq =
+        .ok (Cel.mapMatches xs ys keys values) := by
+  apply allM_of_map
+  intro x hx
+  have same := agree x hx
+  rw [mapM_of_map _ _ _ (fun y => if keys x.1 y.1 then some (values x.2 y.2) else none)]
+  · simp [bind, Except.bind, pure, Except.pure, List.filterMap_map, Function.comp_def]
+  · intro y hy
+    cases h : keys x.1 y.1 <;>
+      simp [bind, Except.bind, pure, Except.pure, (same y hy).1, (same y hy).2, h]
+
+variable {native : Native} [BEq κ] [Hashable κ] [EquivBEq κ] [LawfulHashable κ]
+  [BEq ι] [Hashable ι] [EquivBEq ι] [LawfulHashable ι]
+  [Reflect κ] [Reflect ι] [Reflect α] [Reflect β]
+  [RecursiveEq native κ ι] [RecursiveEq native α β]
+
+/-- Each reflected entry consumes one level of fuel. Entry order is immaterial
+to both directions of the unique-key search, even when the key or value types differ. -/
+theorem mapEqWith_correct (n : Nat) (a : ObservedMap κ α) (b : ObservedMap ι β)
+    (bound : depth (reflect a) ≤ n) :
+    equalAt native n (reflect a) (reflect b) = .ok (Cel.mapEqWith a.value b.value
+      (RecursiveEq.compare (native := native)) (RecursiveEq.compare (native := native))) := by
+  simp only [reflect, Reflect.reflect, depth] at bound
+  cases n with
+  | zero => omega
+  | succ n =>
+    simp only [reflect, Reflect.reflect, equalAt, comparisonNumbers?, numericValue?, List.length_map,
+      a.observation.length, b.observation.length, Cel.mapEqWith]
+    by_cases size : a.value.size = b.value.size
+    · simp only [size, bne_self_eq_false, beq_self_eq_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+      have agree (x : κ × α) (hx : x ∈ a.observation.entries) (y : ι × β) (_ : y ∈ b.observation.entries) :
+          equalAt native n (reflect x.1) (reflect y.1) = .ok (RecursiveEq.compare (native := native) x.1 y.1) ∧
+          equalAt native n (reflect x.2) (reflect y.2) = .ok (RecursiveEq.compare (native := native) x.2 y.2) := by
+        have small : max (depth (reflect x.1)) (depth (reflect x.2)) ≤ n := by
+          have member : max (depth (reflect x.1)) (depth (reflect x.2)) ∈
+              (a.observation.entries.map fun e => max (depth (reflect e.1)) (depth (reflect e.2))) :=
+            List.mem_map_of_mem hx
+          simp only [List.map_map, Function.comp_def] at bound
+          simp only [reflect] at member ⊢
+          rw [List.foldl_max_eq_max (List.ne_nil_of_mem member)] at bound
+          have := List.le_max_of_mem member
+          omega
+        have key := RecursiveEq.correct (native := native) n x.1 y.1 (Nat.le_trans (Nat.le_max_left _ _) small)
+        have value := RecursiveEq.correct (native := native) n x.2 y.2 (Nat.le_trans (Nat.le_max_right _ _) small)
+        exact ⟨key, value⟩
+      rw [← mapMatches_perm a.observation.permutation b.observation.permutation,
+          ← mapMatches_perm b.observation.permutation a.observation.permutation]
+      simp only [reflect] at agree
+      erw [mapMatches_correct _ _ _ _ _ _ agree,
+          mapMatches_correct _ _ _ (fun _ _ => .ok true) (flip (RecursiveEq.compare (native := native)))
+            (fun _ _ => true) (fun y hy x hx => ⟨(agree x hx y hy).1, rfl⟩)]
+      rfl
+    · simp [size, pure, Except.pure]
+
+instance : RecursiveEq native (ObservedMap κ α) (ObservedMap ι β) where
+  compare a b := Cel.mapEqWith a.value b.value
+    (RecursiveEq.compare (native := native)) (RecursiveEq.compare (native := native))
+  correct := mapEqWith_correct
+
+instance : Binary native .equal (ObservedMap κ α) (ObservedMap ι β) Bool where
+  run a b := some (RecursiveEq.compare (native := native) a b)
+  correct a b := by
+    change RepresentsValue _ (do pure (.boolean (← equal native (reflect a) (reflect b))))
+    rw [equal, RecursiveEq.correct _ a b (Nat.le_add_right _ _)]
+    exact RepresentsValue.some _
+
+end
+
 /-- The empty literal carries the expected key and value types. Its reflection
 has no entries, so comparison needs no equality law for the values. -/
 inductive EmptyMap (α β : Type) where
   | empty
+
+instance : Nonempty (EmptyMap α β) := ⟨.empty⟩
 
 instance : Reflect (EmptyMap α β) where
   reflect _ := .map []
@@ -252,12 +393,39 @@ instance (native : Primitives.Native) [BEq α] [Hashable α] [EquivBEq α] [Lawf
     rw [← m.observation.length]
     simp only [reflect, Reflect.reflect, Primitives.equal, Primitives.depth]
     cases m.observation.entries
-    · simp [Primitives.equalAt, Primitives.comparisonNumbers?, Primitives.numericValue?, pure, Except.pure]
+    · simp [Primitives.equalAt, Primitives.comparisonNumbers?, Primitives.numericValue?, Primitives.mapMatches, bind, Except.bind, pure, Except.pure]
     · rfl
+
+private theorem mapMatches_same [BEq κ] [Hashable κ] [LawfulBEq κ]
+    (a b : Std.HashMap κ α) (eq : α → α → Bool) :
+    Cel.mapMatches a.toList b.toList (· == ·) eq = a.all (fun k v => b[k]?.any (eq v)) := by
+  rw [mapMatches_expand, ← Std.HashMap.all_toList]
+  congr 1
+  funext ⟨k,v⟩
+  have count : b.toList.countP (fun y => k == y.1) = b.keys.count k := by
+    rw [← Std.HashMap.map_fst_toList_eq_keys, List.count_eq_countP, List.countP_map]
+    simp only [Function.comp_def, BEq.comm (a := k)]
+  apply Bool.eq_iff_iff.mpr
+  simp [count, b.nodup_keys.count, List.any_eq_true, Option.any_eq_true,
+    Std.HashMap.mem_toList_iff_getElem?_eq_some]
+  grind [Std.HashMap.mem_iff_isSome_getElem?]
+
+/-- On identical key types, the ordinary single lookup implements the
+same comparison as the heterogeneous entry search. -/
+@[simp] theorem mapEqWith_same [BEq κ] [Hashable κ] [LawfulBEq κ]
+    (a b : Std.HashMap κ α) (eq : α → α → Bool) :
+    Cel.mapEqWith a b (· == ·) eq = Cel.mapEqBy eq a b := by
+  have symm : flip (· == · : κ → κ → Bool) = (· == ·) := by
+    funext x y
+    exact BEq.comm
+  rw [Cel.mapEqWith, symm, mapMatches_same, mapMatches_same]
+  have present (v : Option α) : v.any (fun _ => true) = v.isSome := by cases v <;> rfl
+  simp only [Cel.mapEqBy, present, Std.HashMap.contains_eq_isSome_getElem?]
 
 @[simp] theorem mapEqBy_empty [BEq α] [Hashable α] [LawfulBEq α]
     (eq : β → β → Bool) (m : Std.HashMap α β) :
     Cel.mapEqBy eq m ∅ = (m.size == 0) := by
+  apply Bool.eq_iff_iff.mpr
   simp [Cel.mapEqBy, Std.HashMap.all_eq_true_iff_forall_mem_getElem,
     ← Std.HashMap.isEmpty_iff_forall_not_mem, Std.HashMap.isEmpty_eq_size_eq_zero]
 
@@ -452,12 +620,6 @@ theorem MapObservation.has_represents (native : Primitives.Native) {α : Type} [
     {value : Std.HashMap String α} (observation : MapObservation value) (name : String) :
     RepresentsValue (some (value[name]?).isSome) (Source.select native
       (.map (observation.entries.map fun entry => (reflect entry.1, reflect entry.2))) name true) := by
-  have observed := observation.membership_represents native name
-  have anyMap {α β : Type} (values : List α) (f : α → β) (p : β → Except Fault Bool) :
-      (values.map f).anyM p = values.anyM (fun value => p (f value)) := by
-    induction values with
-    | nil => simp
-    | cons head tail ih => simp only [List.map_cons, List.anyM_cons, ih]
   have same : (value[name]?).isSome =
       (value.toList.map Prod.fst).any (MembershipEquality.compare (native := native) name) := by
     rw [← hashMap_find_value]
@@ -467,8 +629,7 @@ theorem MapObservation.has_represents (native : Primitives.Native) {α : Type} [
     funext entry
     exact BEq.comm
   rw [same]
-  simpa [Source.membership, Source.select, Source.elements, reflect, Reflect.reflect,
-    List.map_map, anyMap, bind, Except.bind] using observed
+  exact observation.membership_represents native name
 
 theorem hashMap_has_represents (native : Primitives.Native) {α : Type} [Reflect α]
     (value : Std.HashMap String α) (name : String) :
@@ -485,7 +646,7 @@ def mapHas [Reflect α] [Reflect ρ] [AsObservedMap ρ String α]
     value.observation.has_represents native name
 
 def observedMapMembership [BEq α] [Hashable α] [Reflect α] [Reflect β] [Reflect γ]
-    [MembershipEquality native γ α]
+    [MapProbe native γ α]
     (item : ValueCertificate native environment fuel itemSource γ)
     (receiver : ValueCertificate native environment fuel receiverSource (ObservedMap α β))
     (name : String) (recognized : name = "@in" ∨ name = "_in_") :
@@ -494,7 +655,7 @@ def observedMapMembership [BEq α] [Hashable α] [Reflect α] [Reflect β] [Refl
   value := do
     let key ← item.value
     let receiver ← receiver.value
-    pure ((receiver.value.toList.map Prod.fst).any (MembershipEquality.compare (native := native) key))
+    pure ((receiver.value.toList.map Prod.fst).any (MapProbe.matchesKey (native := native) key))
   correct := by
     rcases recognized with rfl | rfl <;>
       simp only [eval, primitive?] <;>

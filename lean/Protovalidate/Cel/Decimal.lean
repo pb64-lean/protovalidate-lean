@@ -47,13 +47,13 @@ def roundedCoefficient (value : Ratio) (exponent : Int) : Nat :=
 
 def zeroes (count : Nat) : String := String.ofList (List.replicate count '0')
 
-def render (coefficient : Nat) (exponent : Int) : String :=
+def renderDecimal (fixed : Bool) (coefficient : Nat) (exponent : Int) : String :=
   let original := (toString coefficient).toList
   let digits := (original.reverse.dropWhile (· == '0')).reverse
   let digits := if digits.isEmpty then ['0'] else digits
   let exponent := exponent + Int.ofNat (original.length - digits.length)
   let scientificExponent := exponent + Int.ofNat digits.length - 1
-  if scientificExponent < -4 || scientificExponent ≥ 6 then
+  if !fixed && (scientificExponent < -4 || scientificExponent ≥ 6) then
     let leading := String.ofList (digits.take 1)
     let trailing := if digits.length > 1 then "." ++ String.ofList (digits.drop 1) else ""
     let magnitude := toString scientificExponent.natAbs
@@ -66,19 +66,20 @@ def render (coefficient : Nat) (exponent : Int) : String :=
       String.ofList (digits.take point.toNat) ++ "." ++ String.ofList (digits.drop point.toNat)
     else "0." ++ zeroes (-point).toNat ++ String.ofList digits
 
-/-- Shortest round-tripping decimal, with the general-format exponent rule. -/
-def formatBits (bits : UInt64) : String :=
-  let raw := bits.toNat
-  let negative := raw / 2 ^ 63 != 0
-  let encodedExponent := raw / 2 ^ 52 % 2048
-  let fraction := raw % 2 ^ 52
+def render (coefficient : Nat) (exponent : Int) := renderDecimal false coefficient exponent
+
+def shortest (render : Nat → Int → String) (raw significandWidth exponentWidth : Nat) : String :=
+  let negative := raw / 2 ^ (significandWidth + exponentWidth) != 0
+  let encodedExponent := raw / 2 ^ significandWidth % 2 ^ exponentWidth
+  let fraction := raw % 2 ^ significandWidth
   let signText := if negative then "-" else ""
-  if encodedExponent = 2047 then
+  if encodedExponent = 2 ^ exponentWidth - 1 then
     if fraction != 0 then "NaN" else if negative then "-Inf" else "+Inf"
   else if encodedExponent = 0 && fraction = 0 then signText ++ "0"
   else
-    let mantissa := if encodedExponent = 0 then fraction else fraction + 2 ^ 52
-    let exponent : Int := if encodedExponent = 0 then -1074 else Int.ofNat encodedExponent - 1075
+    let mantissa := if encodedExponent = 0 then fraction else fraction + 2 ^ significandWidth
+    let bias := 2 ^ (exponentWidth - 1) - 1
+    let exponent : Int := Int.ofNat (max encodedExponent 1) - Int.ofNat (bias + significandWidth)
     let value := binaryRatio mantissa exponent
     -- At a normal power of two above the smallest normal, the predecessor
     -- is half as far away as the successor. Include midpoint ties only for
@@ -105,6 +106,17 @@ def formatBits (bits : UInt64) : String :=
       let exact := if exponent ≥ 0 then render (mantissa * 2 ^ exponent.toNat) 0
         else render (mantissa * 5 ^ (-exponent).toNat) exponent
       signText ++ exact
+
+/-- Shortest round-tripping decimal, with the general-format exponent rule. -/
+def formatIEEE (raw significandWidth exponentWidth : Nat) := shortest render raw significandWidth exponentWidth
+
+def formatBits (bits : UInt64) : String := formatIEEE bits.toNat 52 11
+
+/-- CEL-Go prints duration seconds without an exponent. -/
+def formatFixed (f : Float) : String := shortest (renderDecimal true) f.toBits.toNat 52 11
+
+/-- Descriptor diagnostics retain the original width. CEL promotes to double. -/
+def formatBits32 (bits : UInt32) : String := formatIEEE bits.toNat 23 8
 
 def formatFloat (value : Float) : String := formatBits value.toBits
 

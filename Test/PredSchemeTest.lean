@@ -1,23 +1,9 @@
 import Protovalidate.Runtime
 
 /-!
-Hand-written mirror of the generator's Phase-6 emission scheme, exercised
-against stand-in message types. Every declaration shape here corresponds 1:1
-to what `protoc-gen-lean-protovalidate` emits:
-
-* `M.ValidPred`  — dependent Prop structure over the base value: one field per
-  rule conjunct (presence, per-field rules, nested-message predicates), with
-  message-level rules phrased over views of the *constructed* validated fields;
-* `M.checkPred`  — a `Protovalidate.Decision (M.ValidPred b)` built by chaining
-  per-field decisions with `Decision.step`;
-* `M.ofPred`     — total constructor of the validated structure from the proof;
-* `M.validate`   — `(checkPred b).toExcept (ofPred b)`;
-* theorems       — instances of the generic Decision lemmas.
-
-If this file compiles and its runtime assertions pass, every elaboration
-assumption the generator relies on (dependent Prop-structure fields,
-proof-irrelevant transfer in `ofPred`, `step`'s projection glue) holds.
--/
+Exercise the dependent validation API on stand-in message types. This
+checks the primitive Decision.step directly. Generated validators also use
+the convenience functions built on it. -/
 
 structure BItem where
   sku : String := ""

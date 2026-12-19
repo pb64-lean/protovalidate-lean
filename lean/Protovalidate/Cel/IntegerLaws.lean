@@ -98,18 +98,29 @@ theorem mod_preserves (a b : Int64) :
 
 end Cel.Semantics.Signed64
 
+theorem Cel.Semantics.product_guard (a b limit : Nat) (pos : 0 < limit) :
+    (a == 0 || decide (b ≤ (limit - 1) / a)) = true ↔ a * b < limit := by
+  by_cases h : a = 0
+  · simp [h, pos]
+  · simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, h, false_or,
+      Nat.le_div_iff_mul_le (Nat.pos_of_ne_zero h), Nat.mul_comm b]
+    omega
+
 namespace Cel.Semantics.Unsigned64
 
 theorem add_preserves (a b : UInt64) :
     (if Cel.addOk a b then some (a + b).toNat else none) = add a.toNat b.toNat := by
-  change (if decide (a.toNat + b.toNat < 2 ^ 64) then some (a + b).toNat else none) = _
+  change (if decide (a.toNat < 2 ^ 64 - b.toNat) then some (a + b).toNat else none) = _
+  simp only [Nat.lt_sub_iff_add_lt]
   by_cases h : a.toNat + b.toNat < 2 ^ 64
   · simp [add, checked, UInt64.toNat_add, Nat.mod_eq_of_lt h, h]
   · simp [add, checked, h]
 
 theorem mul_preserves (a b : UInt64) :
     (if Cel.mulOk a b then some (a * b).toNat else none) = mul a.toNat b.toNat := by
-  change (if decide (a.toNat * b.toNat < 2 ^ 64) then some (a * b).toNat else none) = _
+  have guard : Cel.mulOk a b = true ↔ a.toNat * b.toNat < 2 ^ 64 :=
+    product_guard _ _ _ (by decide)
+  simp only [guard]
   by_cases h : a.toNat * b.toNat < 2 ^ 64
   · simp [mul, checked, UInt64.toNat_mul, Nat.mod_eq_of_lt h, h]
   · simp [mul, checked, h]
@@ -153,10 +164,10 @@ theorem array_index_preserves (xs : Array α) (i : Int64) :
     xs[i]? = index xs.toList i.toInt := by
   by_cases hn : i.toInt < 0
   · have hn' : ¬ 0 ≤ i.toInt := by omega
-    rw [index, if_pos hn]
+    rw [index, ite_eq_left hn]
     exact getElem?_neg xs i (fun h => hn' h.1)
   · have hn' : 0 ≤ i.toInt := by omega
-    simp only [index, if_neg hn, Array.getElem?_toList]
+    simp only [index, ite_eq_right hn, Array.getElem?_toList]
     by_cases hb : i.toInt.toNat < xs.size
     · rw [getElem?_pos xs i ⟨hn', hb⟩, getElem?_pos xs i.toInt.toNat hb]
       rfl
@@ -166,10 +177,10 @@ theorem list_index_preserves (xs : List α) (i : Int64) :
     xs[i]? = index xs i.toInt := by
   by_cases hn : i.toInt < 0
   · have hn' : ¬ 0 ≤ i.toInt := by omega
-    rw [index, if_pos hn]
+    rw [index, ite_eq_left hn]
     exact getElem?_neg xs i (fun h => hn' h.1)
   · have hn' : 0 ≤ i.toInt := by omega
-    rw [index, if_neg hn]
+    rw [index, ite_eq_right hn]
     by_cases hb : i.toInt.toNat < xs.length
     · rw [getElem?_pos xs i ⟨hn', hb⟩, getElem?_pos xs i.toInt.toNat hb]
       rfl

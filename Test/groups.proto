@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package regression.v1;
+
+import "buf/validate/validate.proto";
+
+// The group keeps its protobuf name, even when the same spelling on
+// an ordinary field or an arm would need a trailing underscore.
+message ReservedGroups {
+  oneof decoder_rep_packed {
+    int64 n = 1 [(buf.validate.field).int64.gt = 0];
+  }
+  oneof end {
+    string encode = 2 [(buf.validate.field).string.min_len = 1];
+    int64 from = 3;
+  }
+  option (buf.validate.message).cel = {
+    id: "paired"
+    expression: "!has(this.n) || (has(this.encode) && this.encode != 'bad')"
+  };
+}

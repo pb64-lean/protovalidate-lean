@@ -1,20 +1,9 @@
-load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("@rules_lean//lean:defs.bzl", "lean_binary")
 
-go_library(
-    name = "protoc-gen-lean-protovalidate_lib",
-    srcs = ["main.go"],
-    importpath = "github.com/petersonbill64/protovalidate-lean/cmd/protoc-gen-lean-protovalidate",
-    visibility = ["//visibility:private"],
-    deps = [
-        "//leanvalidate",
-        "@org_golang_google_protobuf//compiler/protogen",
-        "@org_golang_google_protobuf//proto",
-        "@org_golang_google_protobuf//types/pluginpb",
-    ],
-)
-
-go_binary(
+lean_binary(
     name = "protoc-gen-lean-protovalidate",
-    embed = [":protoc-gen-lean-protovalidate_lib"],
+    srcs = ["ProtovalidatePlugin.lean"],
+    strip_module_prefix = "cmd/protoc-gen-lean-protovalidate",
     visibility = ["//visibility:public"],
+    deps = ["//lean:protovalidate_generator"],
 )

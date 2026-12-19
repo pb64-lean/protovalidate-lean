@@ -1,0 +1,24 @@
+hinted	shipping.v1.Order	field=customer_id:string	has(this.customer_id)
+active	shipping.v1.Order	-	has(dyn(this).customer_id)
+customer	shipping.v1.Order	-	dyn(this).customer_id == 'cust-1'
+emptyCustomer	shipping.v1.Order	-	dyn(this).customer_id == ''
+account	shipping.v1.Order	-	has(this.account_id)
+wrapped	Option shipping.v1.Order	-	has(dyn(this).customer_id)
+hintedTrackingNull	shipping.v1.Order	field=tracking:string	this.tracking == null
+hintedTrackingValue	shipping.v1.Order	field=tracking:string	this.tracking != null
+hintedTrackingEmpty	shipping.v1.Order	field=tracking:string	this.tracking == ''
+hintedTrackingPresent	shipping.v1.Order	field=tracking:string	has(this.tracking)
+trackingNull	shipping.v1.Order	-	this.tracking == null
+trackingValue	shipping.v1.Order	-	this.tracking != null
+trackingEmpty	shipping.v1.Order	-	this.tracking == ''
+trackingPresent	shipping.v1.Order	-	has(this.tracking)
+trackingListNull	shipping.v1.Order	field=tracking:string	[this.tracking][0] == null
+trackingMapValue	shipping.v1.Order	field=tracking:string	{'a': this.tracking}['a'] != null
+trackingKey	shipping.v1.Order	field=tracking:string	{this.tracking: 1} != null
+trackingIndexedKey	shipping.v1.Order	field=tracking:string	{[this.tracking][0]: 1}.size() == 1
+trackingConcatKey	shipping.v1.Order	field=tracking:string	{this.tracking + 'x': 1} != null
+trackingConcatDefault	shipping.v1.Order	field=tracking:string	this.tracking + 'x' == 'x'
+trackingConcatNegated	shipping.v1.Order	field=tracking:string	!({this.tracking + 'x': 1} != null)
+trackingConcatAbsorbed	shipping.v1.Order	field=tracking:string	(this.tracking + 'x') != null || true
+trackingPrefix	shipping.v1.Order	field=tracking:string	this.tracking.startsWith('T')
+storedMaps	shipping.v1.Order	-	!(this in [])

@@ -88,6 +88,12 @@ convention). -/
 def Duration.ofTotalNanos (n : Int) : Duration :=
   { seconds := Int64.ofInt (n.tdiv 1000000000), nanos := Int32.ofInt (n.tmod 1000000000) }
 
+/-- CEL-Go imports a protobuf duration via durationpb.AsDuration. Keep this
+boundary separate from protobuf validation, which uses the full total. -/
+def Duration.celNanos (d : Duration) : Int64 := Int64.ofIntClamp d.toTotalNanos
+
+def Duration.asCEL (d : Duration) : Duration := Duration.ofTotalNanos d.celNanos.toInt
+
 instance : LT Duration := ⟨fun a b => a.toTotalNanos < b.toTotalNanos⟩
 instance : LE Duration := ⟨fun a b => a.toTotalNanos ≤ b.toTotalNanos⟩
 instance (a b : Duration) : Decidable (a < b) :=
@@ -98,17 +104,23 @@ instance (a b : Duration) : Decidable (a ≤ b) :=
 /-- Value equality on the represented span (unknown fields ignored). -/
 instance : BEq Duration := ⟨fun a b => a.toTotalNanos == b.toTotalNanos⟩
 
+-- Go's time.Duration rounds the fractional part before adding it to the
+-- whole units. A single division of a rounded nanosecond count can differ.
+def Duration.inUnits (d : Duration) (unit : Int64) : Float :=
+  let ns := d.celNanos
+  (ns / unit).toFloat + (ns % unit).toFloat / unit.toFloat
+
 /-- CEL `duration.getSeconds()`: whole seconds (truncated toward zero). -/
-def Duration.getSeconds (d : Duration) : Int64 := d.seconds
+def Duration.getSeconds (d : Duration) : Int64 := (d.inUnits 1000000000).toInt64
 
 /-- CEL `duration.getMilliseconds()`: total milliseconds. -/
-def Duration.getMilliseconds (d : Duration) : Int64 := Int64.ofInt (d.toTotalNanos.tdiv 1000000)
+def Duration.getMilliseconds (d : Duration) : Int64 := d.celNanos / 1000000
 
 /-- CEL `duration.getMinutes()`: total minutes. -/
-def Duration.getMinutes (d : Duration) : Int64 := Int64.ofInt (d.toTotalNanos.tdiv 60000000000)
+def Duration.getMinutes (d : Duration) : Int64 := (d.inUnits 60000000000).toInt64
 
 /-- CEL `duration.getHours()`: total hours. -/
-def Duration.getHours (d : Duration) : Int64 := Int64.ofInt (d.toTotalNanos.tdiv 3600000000000)
+def Duration.getHours (d : Duration) : Int64 := (d.inUnits 3600000000000).toInt64
 
 /-! CEL arithmetic: `ts - ts = duration`, `ts ± duration`, `duration ± duration`. -/
 
@@ -231,7 +243,8 @@ def durationFractionNanos (digits : List Char) (unit : Nat) : Nat :=
 end Time.Internal
 
 open Time.Internal in
-/-- Parse an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff...](Z|±HH:MM)`). -/
+/-- Parse RFC 3339 and apply the offset to obtain UTC seconds. A protobuf
+Timestamp stores the instant (seconds and nanos) without the input offset. -/
 def Timestamp.parse? (s : String) : Option Timestamp := do
   let cs := s.toList
   let (y, cs) ← takeDigits cs 4
@@ -309,5 +322,29 @@ def Duration.parse? (s : String) : Option Duration := do
 def duration (s : String) : Duration := (Duration.parse? s).getD default
 
 def durationOk (s : String) : Bool := (Duration.parse? s).isSome
+
+/-- Canonical UTC RFC 3339 with a trailing `Z` and only significant
+fractional digits. Go's time.Time can retain the original offset in its
+location. The protobuf value stores only the UTC instant. The civil date
+calculation inverts `daysFromCivil` in the same March-based year. -/
+def Timestamp.format (t : Timestamp) : String :=
+  let pad := fun (width n : Nat) =>
+    let s := toString n
+    Decimal.zeroes (width - s.length) ++ s
+  let seconds := t.seconds.toInt
+  let day := (seconds / 86400 + 719468).toNat
+  let d := day % 146097
+  let y := (d - d / 1460 + d / 36524 - d / 146096) / 365
+  let doy := d - (365 * y + y / 4 - y / 100)
+  let mp := (5 * doy + 2) / 153
+  let year := day / 146097 * 400 + y + if mp ≥ 10 then 1 else 0
+  let date := pad 4 year ++ "-" ++ pad 2 ((mp + 2) % 12 + 1) ++ "-" ++ pad 2 (doy - (153 * mp + 2) / 5 + 1)
+  let s := (seconds % 86400).toNat
+  let frac := if t.nanos == 0 then "" else "." ++ ((pad 9 t.nanos.toInt.toNat).dropEndWhile (· == '0')).toString
+  date ++ "T" ++ pad 2 (s / 3600) ++ ":" ++ pad 2 (s / 60 % 60) ++ ":" ++ pad 2 (s % 60) ++ frac ++ "Z"
+
+/-- CEL-Go formats the adapted duration's floating-point seconds. -/
+def Duration.format (d : Duration) : String :=
+  Decimal.formatFixed (d.inUnits 1000000000) ++ "s"
 
 end Cel

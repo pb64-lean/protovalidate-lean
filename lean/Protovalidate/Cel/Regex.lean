@@ -16,10 +16,6 @@ Semantics: unanchored search (protovalidate's `matches` is RE2
 matching is linear in `|input| × |program|` and total.
 -/
 
-/- The class parser matches on a `do`-bound tail and relies on the match
-   refining that tail in the surrounding suffix proofs. -/
-set_option backward.do.legacy true
-
 @[expose] public section
 
 namespace Cel.Regex
@@ -50,14 +46,13 @@ def Ranges.sorted (rs : Ranges) : Ranges :=
 termination_by rs.length
 decreasing_by all_goals simp; omega
 
-def Ranges.complement (rs : Ranges) : Ranges := Id.run do
-  let mut next := 0
-  let mut gaps := []
-  for (lo, hi) in rs.sorted do
-    if next < lo then gaps := (next, lo - 1) :: gaps
-    next := max next (hi + 1)
-  if next ≤ 0x10ffff then gaps := (next, 0x10ffff) :: gaps
-  return gaps
+def Ranges.gaps (next : Nat) (acc : Ranges) : Ranges → Ranges
+  | [] => if next ≤ 0x10ffff then (next, 0x10ffff) :: acc else acc
+  | (lo, hi) :: rest =>
+    gaps (max next (hi + 1)) (if next < lo then (next, lo - 1) :: acc else acc) rest
+
+def Ranges.complement (rs : Ranges) : Ranges :=
+  gaps 0 [] rs.sorted
 
 inductive Ast where
   | epsilon
@@ -206,133 +201,53 @@ def escape (cs : List Char) : Except String (Esc × List Char) :=
 
 def point (c : Char) := (c.toNat, c.toNat)
 
-/-- Items of a character class; `first` admits `]` as a literal. -/
-def classItemsCore : (cs : List Char) → (first : Bool) →
-    (acc : Ranges) → Except String (Parsed (Ranges) cs)
+/-- Read the optional upper endpoint after a literal or an escaped scalar. -/
+def classRangeCore (lo : Char) :
+    (cs : List Char) → Except String (Parsed Ranges cs)
+  | '-' :: ']' :: rest =>
+    .ok ⟨[point '-',point lo], ']' :: rest, suffixTail _ _⟩
+  | '-' :: '\\' :: esc => do
+    let hi ← escapeCore esc
+    let .char ch := hi.value | throw "invalid range endpoint"
+    if ch < lo then throw "invalid range"
+    return ⟨[(lo.toNat, ch.toNat)], hi.rest,
+      hi.suffix.trans ((suffixTail _ _).trans (suffixTail _ _))⟩
+  | '-' :: hi :: rest => do
+    if hi < lo then throw "invalid range"
+    return ⟨[(lo.toNat, hi.toNat)], rest, (suffixTail _ _).trans (suffixTail _ _)⟩
+  | rest => .ok ⟨[point lo], rest, suffixRefl _⟩
+
+def classItem (c : Char) (cs : List Char) :
+    Except String (Parsed Ranges cs) := do
+  if c == '[' && cs.head? == some ':' then throw "unsupported POSIX named class"
+  if c == ']' && cs.head? == some '-' && cs[1]?.any (· != ']') then
+    throw "unsupported ']' as range start"
+  if c != '\\' then return ← classRangeCore c cs
+  let p ← escapeCore cs
+  match p.value with
+  | .pred rs => return ⟨rs, p.rest, p.suffix⟩
+  | .char lo => return (← classRangeCore lo p.rest).weaken p.suffix
+
+/-- Only the first item may be a literal closing bracket. -/
+def classItemsCore : (cs : List Char) → Bool → Ranges → Except String (Parsed Ranges cs)
   | [], _, _ => .error "unterminated character class"
-  | '[' :: ':' :: _, _, _ => .error "unsupported POSIX named class"
-  | ']' :: rest, first, acc => do
-    if first then
-      if rest.head? == some '-' && rest[1]?.any (· != ']') then
-        throw "unsupported ']' as range start"
-      have hlt : rest.length < (']' :: rest).length := by simp
-      let p ← classItemsCore rest false (point ']' :: acc)
-      pure (p.weaken (suffixTail ']' rest))
-    else
-      .ok { value := acc, rest, suffix := suffixTail ']' rest }
-  | '\\' :: esc, _, acc => do
-    let e ← escapeCore esc
-    match e.value with
-    | .pred p =>
-      have hlt : e.rest.length < ('\\' :: esc).length :=
-        Nat.lt_of_le_of_lt e.suffix.length_le (by simp)
-      let q ← classItemsCore e.rest false (p ++ acc)
-      pure (q.weaken (e.suffix.trans (suffixTail '\\' esc)))
-    | .char lo =>
-      match hrest : e.rest with
-      | '-' :: ']' :: rest =>
-        have hlt : (']' :: rest).length < ('\\' :: esc).length := by
-          have he := e.suffix.length_le
-          simp only [List.length_cons] at he ⊢
-          simp only [hrest, List.length_cons] at he
-          omega
-        let q ← classItemsCore (']' :: rest) false (point '-' :: point lo :: acc)
-        have hs : ']' :: rest <:+ e.rest := by rw [hrest]; exact suffixTail '-' (']' :: rest)
-        pure (q.weaken (hs.trans (e.suffix.trans (suffixTail '\\' esc))))
-      | '-' :: '\\' :: esc2 =>
-        let hi ← escapeCore esc2
-        match hi.value with
-        | .char ch =>
-          if ch < lo then throw "invalid range"
-          have hs : esc2 <:+ e.rest := by
-            rw [hrest]
-            exact (suffixTail '\\' esc2).trans (suffixTail '-' ('\\' :: esc2))
-          have hlt : hi.rest.length < ('\\' :: esc).length := by
-            have he := e.suffix.length_le
-            have hh := hi.suffix.length_le
-            have hslen := hs.length_le
-            simp only [List.length_cons] at he hslen ⊢
-            omega
-          let q ← classItemsCore hi.rest false
-            ((lo.toNat, ch.toNat) :: acc)
-          pure (q.weaken (hi.suffix.trans (hs.trans (e.suffix.trans (suffixTail '\\' esc)))))
-        | .pred _ => .error "invalid range endpoint"
-      | '-' :: hi :: rest =>
-        if hi < lo then throw "invalid range"
-        have hlt : rest.length < ('\\' :: esc).length := by
-          have he := e.suffix.length_le
-          simp only [hrest, List.length_cons] at he
-          simp only [List.length_cons]
-          omega
-        let q ← classItemsCore rest false ((lo.toNat, hi.toNat) :: acc)
-        have hs : rest <:+ e.rest := by
-          rw [hrest]
-          exact (suffixTail hi rest).trans (suffixTail '-' (hi :: rest))
-        pure (q.weaken (hs.trans (e.suffix.trans (suffixTail '\\' esc))))
-      | _ =>
-        have hlt : e.rest.length < ('\\' :: esc).length :=
-          Nat.lt_of_le_of_lt e.suffix.length_le (by simp)
-        let q ← classItemsCore e.rest false (point lo :: acc)
-        pure (q.weaken (e.suffix.trans (suffixTail '\\' esc)))
-  | lo :: rest, _, acc => do
-    match rest with
-    | '-' :: ']' :: tail =>
-      have hlt : (']' :: tail).length < (lo :: '-' :: ']' :: tail).length := by simp
-      let q ← classItemsCore (']' :: tail) false (point '-' :: point lo :: acc)
-      pure (q.weaken ((suffixTail '-' (']' :: tail)).trans
-        (suffixTail lo ('-' :: ']' :: tail))))
-    | '-' :: '\\' :: esc =>
-      let hi ← escapeCore esc
-      match hi.value with
-      | .char ch =>
-        if ch < lo then throw "invalid range"
-        have hlt : hi.rest.length < (lo :: '-' :: '\\' :: esc).length := by
-          have hh := hi.suffix.length_le
-          simp only [List.length_cons] at hh ⊢
-          omega
-        let q ← classItemsCore hi.rest false
-          ((lo.toNat, ch.toNat) :: acc)
-        pure (q.weaken (hi.suffix.trans
-          ((suffixTail '\\' esc).trans ((suffixTail '-' ('\\' :: esc)).trans
-            (suffixTail lo ('-' :: '\\' :: esc))))))
-      | .pred _ => .error "invalid range endpoint"
-    | '-' :: hi :: tail =>
-      if hi < lo then throw "invalid range"
-      have hlt : tail.length < (lo :: '-' :: hi :: tail).length := by
-        simp only [List.length_cons]
-        omega
-      let q ← classItemsCore tail false ((lo.toNat, hi.toNat) :: acc)
-      pure (q.weaken ((suffixTail hi tail).trans
-        ((suffixTail '-' (hi :: tail)).trans (suffixTail lo ('-' :: hi :: tail)))))
-    | other =>
-      have hlt : other.length < (lo :: other).length := by simp
-      let q ← classItemsCore other false (point lo :: acc)
-      pure (q.weaken (suffixTail lo other))
-  termination_by cs _ _ => cs.length
-  decreasing_by all_goals assumption
+  | c :: rest, first, acc => do
+    if c == ']' && !first then return ⟨acc,rest,suffixTail _ _⟩
+    let p ← classItem c rest
+    let q ← classItemsCore p.rest false (p.value ++ acc)
+    return q.weaken (p.suffix.trans (suffixTail _ _))
+termination_by cs _ _ => cs.length
+decreasing_by exact Nat.lt_succ_of_le p.suffix.length_le
 
 def classItems (cs : List Char) (first : Bool) (acc : List (Char → Bool)) :
     Except String (List (Char → Bool) × List Char) :=
   (classItemsCore cs first []).map fun p =>
     (p.value.map (fun r => Ranges.test [r]) ++ acc, p.rest)
 
-/-- After a literal class element: either the low end of a range or a lone
-character. -/
 def classRange (lo : Char) (cs : List Char) (acc : List (Char → Bool)) :
     Except String (List (Char → Bool) × List Char) := do
-  match cs with
-  | '-' :: ']' :: rest =>
-    classItems (']' :: rest) false ((· == '-') :: (· == lo) :: acc)
-  | '-' :: '\\' :: esc =>
-    match ← escape esc with
-    | (.char hi, r) =>
-      if hi < lo then throw "invalid range"
-      classItems r false ((fun ch => charLE lo ch && charLE ch hi) :: acc)
-    | (.pred _, _) => .error "invalid range endpoint"
-  | '-' :: hi :: rest =>
-    if hi < lo then throw "invalid range"
-    classItems rest false ((fun ch => charLE lo ch && charLE ch hi) :: acc)
-  | _ => classItems cs false ((· == lo) :: acc)
+  let p ← classRangeCore lo cs
+  classItems p.rest false (p.value.map (fun r => Ranges.test [r]) ++ acc)
 
 /-- Keep the intervals until we know whether Go can turn this class
 into a literal. This also handles duplicate entries, ranges and negation. -/
@@ -632,6 +547,18 @@ def quantifyCore (a : Ast) (cs : List Char) : Except String (Parsed Ast cs) := d
 def quantify (a : Ast) (cs : List Char) : Except String (Ast × List Char) :=
   (quantifyCore a cs).map Parsed.toPair
 
+def stop : List Char → Bool
+  | [] | '|' :: _ | ')' :: _ => true
+  | _ => false
+
+def groupHead : (cs : List Char) → Except String (Parsed Bool cs)
+  | '?' :: ':' :: r => .ok {
+      value := false, rest := r,
+      suffix := (suffixTail ':' r).trans (suffixTail '?' (':' :: r))
+    }
+  | '?' :: _ => .error "unsupported (?...) group"
+  | r => .ok { value := true, rest := r, suffix := suffixRefl r }
+
 mutual
 
 def parseAltCore (captures : Nat) (cs : List Char) : Except String (Parsed Ast cs) := do
@@ -653,26 +580,20 @@ def parseAltCore (captures : Nat) (cs : List Char) : Except String (Parsed Ast c
   termination_by 4 * cs.length + 3
   decreasing_by all_goals first | assumption | omega
 
-def parseConcatCore (captures : Nat) : (cs : List Char) → Except String (Parsed Ast cs)
-  | [] => .ok { value := .epsilon, rest := [], suffix := suffixRefl [] }
-  | '|' :: rest => .ok {
-      value := .epsilon, rest := '|' :: rest, suffix := suffixRefl ('|' :: rest) }
-  | ')' :: rest => .ok {
-      value := .epsilon, rest := ')' :: rest, suffix := suffixRefl (')' :: rest) }
-  | cs => do
+def parseConcatCore (captures : Nat) (cs : List Char) : Except String (Parsed Ast cs) :=
+  if stop cs then .ok { value := .epsilon, rest := cs, suffix := suffixRefl cs }
+  else do
     let p ← parseRepeatCore captures cs
     have hlt : 4 * p.rest.length + 2 < 4 * cs.length + 2 := by
       have hp := p.shorter
       omega
     let q ← parseConcatCore captures p.rest
     .ok {
-      value := match p.rest with
-        | [] | '|' :: _ | ')' :: _ => p.value
-        | _ => .concat p.value q.value
+      value := if stop p.rest then p.value else .concat p.value q.value
       rest := q.rest
       suffix := q.suffix.trans p.suffix
     }
-  termination_by cs => 4 * cs.length + 2
+  termination_by 4 * cs.length + 2
   decreasing_by all_goals first | assumption | omega
 
 def parseRepeatCore (captures : Nat) (cs : List Char) : Except String (Progress Ast cs) := do
@@ -685,14 +606,7 @@ def parseRepeatCore (captures : Nat) (cs : List Char) : Except String (Progress 
 def parseAtomCore (captures : Nat) : (cs : List Char) → Except String (Progress Ast cs)
   | [] => .error "expected atom"
   | '(' :: rest => do
-    let group ← (match rest with
-      | '?' :: ':' :: r => pure {
-          value := false, rest := r,
-          suffix := (suffixTail ':' r).trans (suffixTail '?' (':' :: r))
-        }
-      | '?' :: _ => .error "unsupported (?...) group"
-      | r => pure { value := true, rest := r, suffix := suffixRefl r } :
-        Except String (Parsed Bool rest))
+    let group ← groupHead rest
     -- Stop before descending an arbitrarily deep chain of captures.
     let depth := if group.value then captures + 1 else captures
     if depth ≥ maxHeight then throw "expression nests too deeply"
@@ -796,47 +710,49 @@ def emit (i : Inst) : StateM Prog Nat := fun prog =>
   (prog.size, prog.push i)
 
 def patch (idx : Nat) (i : Inst) : StateM Prog Unit := fun prog =>
-  ((), prog.set! idx i)
+  ((), prog.setIfInBounds idx i)
 
-def compileNode : Ast → Nat → StateM Prog Nat
+/-- A fragment is compiled backwards from its continuation. -/
+abbrev Fragment := Nat → StateM Prog Nat
+
+def chain (body : Fragment) : Nat → Fragment
+  | 0, next => pure next
+  | n+1, next => do body (← chain body n next)
+
+def optional (body : Fragment) (exit pc : Nat) : StateM Prog Nat := do
+  emit (.split (← body pc) exit)
+
+/-- A positive lower bound shares its last copy with the loop. -/
+def loop (body : Fragment) (positive : Bool) (next : Nat) : StateM Prog Nat := do
+  let pc ← emit (.split 0 0)
+  let start ← body pc
+  patch pc (.split start next)
+  return if positive then start else pc
+
+def repeatCode (body : Fragment) : Nat → Option Nat → Fragment
+  | lo, some hi, next => do
+    if hi < lo then return ← emit (.char (fun _ => false) next)
+    chain body lo (← chain (optional body next) (hi - lo) next)
+  | 0, none, next => loop body false next
+  | lo+1, none, next => do chain body lo (← loop body true next)
+
+def compileNode : Ast → Fragment
   | .epsilon, next => pure next
   | .literal c, next => emit (.char (· == c) next)
   | .char p, next => emit (.char p next)
   | .bracket rs, next => emit (.char rs.test next)
   | .capture a, next | .group a, next => compileNode a next
-  | .concat a b, next => do
-    let eb ← compileNode b next
-    compileNode a eb
+  | .concat a b, next => do compileNode a (← compileNode b next)
   | .alt a b, next => do
     let ea ← compileNode a next
     let eb ← compileNode b next
     emit (.split ea eb)
-  | .repeatCount a lo hi, next => do
-    let mut pc := next
-    let mut required := lo
-    match hi with
-    | some limit =>
-      -- Each optional copy either consumes the body or exits the chain.
-      for _ in [lo:limit] do
-        let body ← compileNode a pc
-        pc ← emit (.split body next)
-    | none =>
-      -- Share one body between the final required copy and the loop.
-      let loop ← emit (.split 0 0)
-      let body ← compileNode a loop
-      patch loop (.split body next)
-      pc := if lo == 0 then loop else body
-      required := lo - 1
-    for _ in [:required] do
-      pc ← compileNode a pc
-    pure pc
+  | .repeatCount a lo hi, next => repeatCode (compileNode a) lo hi next
   | .assertStart, next => emit (.assertStart next)
   | .assertEnd, next => emit (.assertEnd next)
 
 def compileAst (a : Ast) : Prog × Nat :=
-  let (entry, prog) := (do
-    let d ← emit .done
-    compileNode a d : StateM Prog Nat).run #[]
+  let (entry, prog) := (compileNode a 0).run #[.done]
   (prog, entry)
 
 def compile (pattern : String) : Except String (Prog × Nat) := do
@@ -844,61 +760,63 @@ def compile (pattern : String) : Except String (Prog × Nat) := do
 
 /-! ## Pike VM -/
 
-/-- ε-closure of `pc` into `seen`, evaluating position assertions at `pos`.
-Fuel bounds ε-cycles (`(a*)*`); the visited set makes extra fuel harmless. -/
+/-- The zero-width successors at this input position. -/
+def epsilon (prog : Prog) (pos len pc : Nat) : List Nat :=
+  match prog[pc]? with
+  | some (.split a b) => [a,b]
+  | some (.assertStart n) => if pos == 0 then [n] else []
+  | some (.assertEnd n) => if pos == len then [n] else []
+  | _ => []
+
+/-- Every descent marks one previously unvisited instruction. -/
 def add (prog : Prog) (pos len : Nat) : Nat → Array Bool → Nat → Array Bool
   | 0, seen, _ => seen
   | fuel + 1, seen, pc =>
-    if seen.getD pc true then seen
-    else
-      let seen := seen.set! pc true
-      match prog.getD pc .done with
-      | .split a b => add prog pos len fuel (add prog pos len fuel seen a) b
-      | .assertStart n => if pos == 0 then add prog pos len fuel seen n else seen
-      | .assertEnd n => if pos == len then add prog pos len fuel seen n else seen
-      | _ => seen
+    if h : pc < seen.size then
+      if seen[pc] then seen
+      else (epsilon prog pos len pc).foldl (add prog pos len fuel) (seen.set pc true)
+    else seen
 
 def hasDone (prog : Prog) (set : Array Bool) : Bool :=
   (List.range prog.size).any fun pc =>
-    set.getD pc false && (prog.getD pc (.split 0 0) matches .done)
+    set.getD pc false && (prog[pc]? matches some .done)
 
-def emptySet (n : Nat) : Array Bool :=
-  (List.range n).foldl (fun a _ => a.push false) (Array.emptyWithCapacity n)
+def emptySet (n : Nat) : Array Bool := Array.replicate n false
+
+def consume (prog : Prog) (set : Array Bool) (c : Char) (pc : Nat) : Option Nat := do
+  guard (set.getD pc false)
+  let .char p n ← prog[pc]? | none
+  guard (p c)
+  return n
+
+/-- Start a fresh search at every position, including the end of input. -/
+def advance (prog : Prog) (entry len pos : Nat) (c : Char) (set : Array Bool) : Array Bool :=
+  let visit := add prog (pos + 1) len (prog.size + 1)
+  let moved := (List.range prog.size).foldl (init := emptySet prog.size) fun acc pc =>
+    match consume prog set c pc with
+    | some next => visit acc next
+    | none => acc
+  visit moved entry
 
 def step (prog : Prog) (entry len : Nat) : List Char → Nat → Array Bool → Bool
   | [], _, _ => false
   | c :: rest, pos, set =>
-    let fuel := prog.size + 1
-    let stepped := (List.range prog.size).foldl (init := emptySet prog.size) fun acc pc =>
-      if set.getD pc false then
-        match prog.getD pc .done with
-        | .char p n => if p c then add prog (pos + 1) len fuel acc n else acc
-        | _ => acc
-      else acc
-    -- Unanchored search: a fresh attempt may start at every position.
-    let stepped := add prog (pos + 1) len fuel stepped entry
-    if hasDone prog stepped then true else step prog entry len rest (pos + 1) stepped
+    let stepped := advance prog entry len pos c set
+    hasDone prog stepped || step prog entry len rest (pos + 1) stepped
 
 def search (prog : Prog) (entry : Nat) (s : String) : Bool :=
   let cs := s.toList
-  let len := cs.length
-  let fuel := prog.size + 1
-  let start := add prog 0 len fuel (emptySet prog.size) entry
-  hasDone prog start || step prog entry len cs 0 start
+  let start := add prog 0 cs.length (prog.size + 1) (emptySet prog.size) entry
+  hasDone prog start || step prog entry cs.length cs 0 start
 
 end Cel.Regex
 
-/-- Acceptance check for the supported RE2 subset: `true` iff `pattern` parses
-in this engine. Generated code emits a `#guard` checking `Cel.Regex.accepts` for
-every literal pattern, so a pattern outside the subset fails the Lean build
-instead of silently matching nothing (which would be unsound under negation:
-`!matches(...)` would degenerate to `true`). -/
+/-- The frontend and runtime share this parser. Certificates establish
+admission for literal patterns by kernel reduction, including under CEL
+negation where a failed parse must never count as a negative match. -/
 def Cel.Regex.accepts (pattern : String) : Bool :=
-  (Cel.Regex.compile pattern).isOk
+  (Cel.Regex.Parser.parse pattern).isOk
 
--- The acceptance check must agree with the engine on representative patterns;
--- the Go generator ports this grammar (celtolean/regexcheck.go) and its tests
--- mirror these expectations.
 #guard Cel.Regex.accepts "^[a-z][a-z0-9-]*$"
 #guard Cel.Regex.accepts "^(cat|dog)$"
 #guard Cel.Regex.accepts "^a{2,3}\\d\\w\\s$"
@@ -919,11 +837,10 @@ def Cel.regexMatchChecked (s : String) (re : String) : Except String Bool := do
   pure (Cel.Regex.search prog entry s)
 
 /-- Boolean CEL `matches` used by generated validation predicates.
-Patterns that fail to parse (or use unsupported constructs) match nothing;
-literal patterns are rejected at codegen time (Go subset check) and guarded at
-Lean compile time (`Cel.Regex.accepts`), while generated dynamic patterns are
-rejected outright. Direct callers with an untrusted pattern should use
-`Cel.regexMatchChecked` so a parse error cannot be mistaken for `false`. -/
+The Lean generator rejects dynamic patterns and checks literal patterns
+with `Cel.Regex.accepts`. Certificates check acceptance again in the kernel.
+Invalid patterns match nothing here. Direct callers with an untrusted pattern
+should use `Cel.regexMatchChecked` to distinguish a parse error from `false`. -/
 def Cel.regexMatch (s : String) (re : String) : Bool :=
   match Cel.regexMatchChecked s re with
   | .ok matched => matched

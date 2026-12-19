@@ -68,6 +68,18 @@ def index (native : Primitives.Native) (receiver position : Value) : Result :=
   | .map entries, key => mapIndex native key entries
   | _, _ => .error .typeMismatch
 
+/-- A map search observes the success of indexing. Only a missing key
+counts as false. A sequence instead compares each element to the item. -/
+def membership (native : Primitives.Native) (item receiver : Value) : Result :=
+  match receiver with
+  | .map entries =>
+    match mapIndex native item entries with
+    | .ok _ => .ok (.boolean true)
+    | .error .missingValue => .ok (.boolean false)
+    | .error e => .error e
+  | .list values => do return .boolean (← values.anyM (keyEqual native item))
+  | _ => .error .typeMismatch
+
 def select (native : Primitives.Native) (receiver : Value) (name : String)
     (testOnly : Bool) : Result :=
   match receiver with
@@ -80,15 +92,9 @@ def select (native : Primitives.Native) (receiver : Value) (name : String)
       | some (present, value) => .ok (if testOnly then .boolean present else value)
       | none => .error .missingValue
   | .map entries =>
-      if testOnly then do
-        let found ← entries.anyM fun entry => keyEqual native (.string name) entry.1
-        pure (.boolean found)
+      if testOnly then membership native (.string name) receiver
       else mapLookup native (.string name) entries
   | _ => .error .typeMismatch
-
-def membership (native : Primitives.Native) (item receiver : Value) : Result := do
-  let values ← elements receiver
-  pure (.boolean (← values.anyM (keyEqual native item)))
 
 def primitive? : String → Option Primitive
   | "_+_" => some .add | "_-_" => some .sub | "_*_" => some .mul

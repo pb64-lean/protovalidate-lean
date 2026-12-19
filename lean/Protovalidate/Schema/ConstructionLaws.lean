@@ -118,4 +118,34 @@ theorem mapRequired_contents {p : α → Prop} (value : Option α)
   | none => contradiction
   | some item => simp [Protovalidate.mapRequired, preserves]
 
+/-- Erasure may discard unknown fields. The observation used by the schema
+is stable through validated construction; this also holds in containers. -/
+class Restores {p : α → Prop} (build : ∀ x, p x → β) (forget : β → α) (observe : α → γ) : Prop where
+  same : ∀ x h, observe (forget (build x h)) = observe x
+
+namespace Restores
+variable {p : α → Prop} {build : ∀ x, p x → β} {forget : β → α} {observe : α → γ}
+    [r : Restores build forget observe]
+
+theorem optional (x : Option α) (h : ∀ y, x = some y → p y) :
+    ((Protovalidate.mapOption x build h).map forget).map observe = x.map observe := by
+  cases x <;> simp [Protovalidate.mapOption, r.same]
+
+theorem required (x : Option α) (active : x.isSome) (h : ∀ y, x = some y → p y) :
+    (some (forget (Protovalidate.mapRequired x build active h))).map observe = x.map observe := by
+  cases x with
+  | none => contradiction
+  | some _ => simp [Protovalidate.mapRequired, r.same]
+
+theorem repeated (xs : Array α) (h : ∀ x ∈ xs, p x) :
+    ((Protovalidate.mapArray xs build h).map forget).toList.map observe = xs.toList.map observe := by
+  simp only [Array.toList_map, List.map_map]
+  exact mapArray_observe_list xs build h (observe ∘ forget) observe r.same
+
+theorem array [Cel.Source.Reflect α] [s : Restores build forget (@Cel.Source.reflect α _)]
+    (xs : Array α) (h : ∀ x ∈ xs, p x) :
+    Cel.Source.reflect ((Protovalidate.mapArray xs build h).map forget) = Cel.Source.reflect xs :=
+  congrArg Cel.Source.Value.list (s.repeated xs h)
+
+end Restores
 end Protovalidate.Schema

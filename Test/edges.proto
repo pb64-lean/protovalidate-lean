@@ -1,0 +1,413 @@
+syntax = "proto3";
+
+package regression.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "pb64/authz/v1/annotations.proto";
+
+message Capture {
+  repeated int64 nums = 1 [(buf.validate.field).cel_expression = "this.all(b, b <= this[0])"];
+  oneof choice {
+    string label = 2 [(buf.validate.field).required = true];
+    int64 number = 3;
+  }
+}
+
+message Names {
+  message Child { string text = 1 [(buf.validate.field).string.min_len = 1]; }
+  // The base generator sanitizes decode to decode_. The validator's
+  // getter and rule projection must both avoid the nested enum name.
+  enum decodeD { DECODE_UNSPECIFIED = 0; }
+  enum Status { STATUS_UNSPECIFIED = 0; }
+  oneof choice {
+    int64 number = 1 [(buf.validate.field).int64.gt = 0];
+  }
+  oneof detail {
+    string label = 2;
+    Child child = 3;
+  }
+  optional int64 decode = 4 [(buf.validate.field).int64.gte = 0];
+  option (buf.validate.message).cel = { id: "choice_Type" expression: "this.decode != 1" };
+  option (buf.validate.message).cel = { id: "Child" expression: "this.decode != 2" };
+  option (buf.validate.message).cel = { id: "Status" expression: "this.decode != 3" };
+  option (buf.validate.message).cel = { id: "decodeD" expression: "this.decode != 4" };
+  option (buf.validate.message).cel = { id: "_sizeOf_1" expression: "has(this.number) || this.decode != 5" };
+}
+
+message ManyChoices {
+  oneof choice1 {
+    int64 number1 = 1 [(buf.validate.field).int64.gt = 0];
+    string label1 = 2 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice2 {
+    int64 number2 = 3 [(buf.validate.field).int64.gt = 0];
+    string label2 = 4 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice3 {
+    int64 number3 = 5 [(buf.validate.field).int64.gt = 0];
+    string label3 = 6 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice4 {
+    int64 number4 = 7 [(buf.validate.field).int64.gt = 0];
+    string label4 = 8 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice5 {
+    int64 number5 = 9 [(buf.validate.field).int64.gt = 0];
+    string label5 = 10 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice6 {
+    int64 number6 = 11 [(buf.validate.field).int64.gt = 0];
+    string label6 = 12 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice7 {
+    int64 number7 = 13 [(buf.validate.field).int64.gt = 0];
+    string label7 = 14 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice8 {
+    int64 number8 = 15 [(buf.validate.field).int64.gt = 0];
+    string label8 = 16 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice9 {
+    int64 number9 = 17 [(buf.validate.field).int64.gt = 0];
+    string label9 = 18 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice10 {
+    int64 number10 = 19 [(buf.validate.field).int64.gt = 0];
+    string label10 = 20 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice11 {
+    int64 number11 = 21 [(buf.validate.field).int64.gt = 0];
+    string label11 = 22 [(buf.validate.field).string.min_len = 1];
+  }
+  oneof choice12 {
+    int64 number12 = 23 [(buf.validate.field).int64.gt = 0];
+    string label12 = 24 [(buf.validate.field).string.min_len = 1];
+  }
+}
+
+message Row { string label = 1; }
+
+message Scoped {
+  oneof choice {
+    string label = 1;
+    int64 number = 2;
+  }
+  repeated Row rows = 3;
+  option (buf.validate.message).cel = {
+    id: "labeled" expression: "this.rows.all(this, this.label != '')"
+  };
+  option (buf.validate.message).cel = {id: "parent" expression: "dyn(this).label != 'blocked'"};
+}
+
+message MapKeys {
+  repeated string keys = 1 [(buf.validate.field).cel = {
+    id: "keys" expression: "this.all(k, {'fixed': 1} == dyn({k: 1u}))"
+  }];
+  option (buf.validate.message).cel = {id: "negative" expression: "!['other'].all(k, {'fixed': 1} == dyn({k: 1u}))"};
+  option (buf.validate.message).cel = {id: "positive" expression: "['fixed'].all(k, {'fixed': 1} == dyn({k: 1u}))"};
+}
+
+message RepeatedLimit {
+  // 63 custom checks plus the validation of the children.
+  repeated Capture children = 1 [(buf.validate.field) = {
+    cel_expression: [
+      "this.size() != 3", "this.size() != 4", "this.size() != 5", "this.size() != 6",
+      "this.size() != 7", "this.size() != 8", "this.size() != 9", "this.size() != 10",
+      "this.size() != 11", "this.size() != 12", "this.size() != 13", "this.size() != 14",
+      "this.size() != 15", "this.size() != 16", "this.size() != 17", "this.size() != 18",
+      "this.size() != 19", "this.size() != 20", "this.size() != 21", "this.size() != 22",
+      "this.size() != 23", "this.size() != 24", "this.size() != 25", "this.size() != 26",
+      "this.size() != 27", "this.size() != 28", "this.size() != 29", "this.size() != 30",
+      "this.size() != 31", "this.size() != 32", "this.size() != 33", "this.size() != 34",
+      "this.size() != 35", "this.size() != 36", "this.size() != 37", "this.size() != 38",
+      "this.size() != 39", "this.size() != 40", "this.size() != 41", "this.size() != 42",
+      "this.size() != 43", "this.size() != 44", "this.size() != 45", "this.size() != 46",
+      "this.size() != 47", "this.size() != 48", "this.size() != 49", "this.size() != 50",
+      "this.size() != 51", "this.size() != 52", "this.size() != 53", "this.size() != 54",
+      "this.size() != 55", "this.size() != 56", "this.size() != 57", "this.size() != 58",
+      "this.size() != 59", "this.size() != 60", "this.size() != 61", "this.size() != 62",
+      "this.size() != 63", "this.size() != 64", "this.size() != 2"
+    ]
+  }];
+}
+
+message ItemLimit {
+  // Each field has 64 checks including all constraints inside its groups.
+  repeated int64 numbers = 1 [(buf.validate.field) = {
+    repeated: { items: { cel_expression: ["this > 0", "this < 20"] } }
+    cel_expression: [
+      "this.size() != 3", "this.size() != 4", "this.size() != 5", "this.size() != 6",
+      "this.size() != 7", "this.size() != 8", "this.size() != 9", "this.size() != 10",
+      "this.size() != 11", "this.size() != 12", "this.size() != 13", "this.size() != 14",
+      "this.size() != 15", "this.size() != 16", "this.size() != 17", "this.size() != 18",
+      "this.size() != 19", "this.size() != 20", "this.size() != 21", "this.size() != 22",
+      "this.size() != 23", "this.size() != 24", "this.size() != 25", "this.size() != 26",
+      "this.size() != 27", "this.size() != 28", "this.size() != 29", "this.size() != 30",
+      "this.size() != 31", "this.size() != 32", "this.size() != 33", "this.size() != 34",
+      "this.size() != 35", "this.size() != 36", "this.size() != 37", "this.size() != 38",
+      "this.size() != 39", "this.size() != 40", "this.size() != 41", "this.size() != 42",
+      "this.size() != 43", "this.size() != 44", "this.size() != 45", "this.size() != 46",
+      "this.size() != 47", "this.size() != 48", "this.size() != 49", "this.size() != 50",
+      "this.size() != 51", "this.size() != 52", "this.size() != 53", "this.size() != 54",
+      "this.size() != 55", "this.size() != 56", "this.size() != 57", "this.size() != 58",
+      "this.size() != 59", "this.size() != 60", "this.size() != 61", "this.size() != 62",
+      "this.size() != 63", "this.size() != 2"
+    ]
+  }];
+  map<string, int64> keyed = 2 [(buf.validate.field) = {
+    map: {
+      keys: { cel_expression: ["this != ''", "this != 'bad'"] }
+      values: { cel_expression: ["this > 0", "this < 10"] }
+    }
+    cel_expression: [
+      "!('k1' in this)", "!('k2' in this)", "!('k3' in this)", "!('k4' in this)",
+      "!('k5' in this)", "!('k6' in this)", "!('k7' in this)", "!('k8' in this)",
+      "!('k9' in this)", "!('k10' in this)", "!('k11' in this)", "!('k12' in this)",
+      "!('k13' in this)", "!('k14' in this)", "!('k15' in this)", "!('k16' in this)",
+      "!('k17' in this)", "!('k18' in this)", "!('k19' in this)", "!('k20' in this)",
+      "!('k21' in this)", "!('k22' in this)", "!('k23' in this)", "!('k24' in this)",
+      "!('k25' in this)", "!('k26' in this)", "!('k27' in this)", "!('k28' in this)",
+      "!('k29' in this)", "!('k30' in this)", "!('k31' in this)", "!('k32' in this)",
+      "!('k33' in this)", "!('k34' in this)", "!('k35' in this)", "!('k36' in this)",
+      "!('k37' in this)", "!('k38' in this)", "!('k39' in this)", "!('k40' in this)",
+      "!('k41' in this)", "!('k42' in this)", "!('k43' in this)", "!('k44' in this)",
+      "!('k45' in this)", "!('k46' in this)", "!('k47' in this)", "!('k48' in this)",
+      "!('k49' in this)", "!('k50' in this)", "!('k51' in this)", "!('k52' in this)",
+      "!('k53' in this)", "!('k54' in this)", "!('k55' in this)", "!('k56' in this)",
+      "!('k57' in this)", "!('k58' in this)", "!('k59' in this)", "!('k60' in this)"
+    ]
+  }];
+}
+
+message Example {
+  optional string default = 1 [(buf.validate.field).string.min_len = 1];
+  optional string other = 2;
+  optional string some = 3 [(buf.validate.field).string.min_len = 1];
+  optional string none = 4 [(buf.validate.field).string.min_len = 1];
+  bool true = 5;
+  bool false = 6;
+  string id = 7;
+  string val = 8;
+  string map = 9;
+  string getD = 10;
+  option (buf.validate.message).cel = {id: "fallback" expression: "this.other != 'bad'"};
+  option (buf.validate.message).cel = {
+    id: "names" expression: "this.id == this.val || this.map == this.getD"
+  };
+}
+
+message Contains {
+  repeated int64 nums = 1 [(buf.validate.field).cel_expression = "this.contains(1)"];
+  repeated uint32 codes = 2 [(buf.validate.field).cel_expression = "this.contains(2)"];
+  repeated string labels = 3 [(buf.validate.field).cel_expression = "this.contains('ok')"];
+}
+
+message Branches {
+  // Exercise both the shared decision and the source proof at depth 12.
+  int64 divisor = 1 [(buf.validate.field).cel = {
+    id: "branch"
+    expression: "(((((((((((10 / this > 0"
+      " ? true : false) ? true : false) ? true : false) ? true : false)"
+      " ? true : false) ? true : false) ? true : false) ? true : false)"
+      " ? true : false) ? true : false) ? true : false) ? this != 3 : this == -1"
+  }];
+  // Exercise the full chain. The nested validator runs after all 63 key checks.
+  map<string, Capture> nested = 2 [(buf.validate.field) = {
+    cel_expression: [
+      "!('k1' in this)", "!('k2' in this)", "!('k3' in this)", "!('k4' in this)",
+      "!('k5' in this)", "!('k6' in this)", "!('k7' in this)", "!('k8' in this)",
+      "!('k9' in this)", "!('k10' in this)", "!('k11' in this)", "!('k12' in this)",
+      "!('k13' in this)", "!('k14' in this)", "!('k15' in this)", "!('k16' in this)",
+      "!('k17' in this)", "!('k18' in this)", "!('k19' in this)", "!('k20' in this)",
+      "!('k21' in this)", "!('k22' in this)", "!('k23' in this)", "!('k24' in this)",
+      "!('k25' in this)", "!('k26' in this)", "!('k27' in this)", "!('k28' in this)",
+      "!('k29' in this)", "!('k30' in this)", "!('k31' in this)", "!('k32' in this)",
+      "!('k33' in this)", "!('k34' in this)", "!('k35' in this)", "!('k36' in this)",
+      "!('k37' in this)", "!('k38' in this)", "!('k39' in this)", "!('k40' in this)",
+      "!('k41' in this)", "!('k42' in this)", "!('k43' in this)", "!('k44' in this)",
+      "!('k45' in this)", "!('k46' in this)", "!('k47' in this)", "!('k48' in this)",
+      "!('k49' in this)", "!('k50' in this)", "!('k51' in this)", "!('k52' in this)",
+      "!('k53' in this)", "!('k54' in this)", "!('k55' in this)", "!('k56' in this)",
+      "!('k57' in this)", "!('k58' in this)", "!('k59' in this)", "!('k60' in this)",
+      "!('k61' in this)", "!('k62' in this)", "!('k63' in this)"
+    ]
+  }];
+  Capture child_capture = 3;
+  repeated int64 terms = 4 [
+    (buf.validate.field).cel = {id: "mapped" expression: "this.map(result, 10 / result > 0 ? true : false).all(v, v)"},
+    (buf.validate.field).cel = {id: "filtered" expression: "this.filter(v, 10 / v > 0 ? true : false).size() < 2"}
+  ];
+  optional int64 quantified = 5 [(buf.validate.field).cel = {
+    id: "quantified"
+    expression: "[true].all(i, [true].all(i, [true].all(i, [true].all(i, "
+      "[true].all(i, [true].all(i, [true].all(i, [true].all(i, "
+      "[true].all(i, [true].all(i, [true].all(i, [true].all(i, 10 / this > 0"
+      ") ? true : false) ? true : false) ? true : false) ? true : false"
+      ") ? true : false) ? true : false) ? true : false) ? true : false"
+      ") ? true : false) ? true : false) ? true : false) ? true : false"
+  }];
+}
+
+// The comprehension variable must not shadow the certificate's input.
+// Twelve strict traversals per rule. Each nested computation occurs once.
+message Traversal {
+  optional int64 mapped = 1 [(buf.validate.field).cel = {
+    id: "mapped"
+    expression: "[true].map(i, ([true].map(i, ([true].map(i, ("
+      "[true].map(i, ([true].map(i, ([true].map(i, ("
+      "[true].map(i, ([true].map(i, ([true].map(i, ("
+      "[true].map(i, ([true].map(i, ([true].map(i, ("
+      "10 / this > 0"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+  }];
+  optional int64 filtered = 2 [(buf.validate.field).cel = {
+    id: "filtered"
+    expression: "[true].filter(i, ([true].filter(i, ([true].filter(i, ("
+      "[true].filter(i, ([true].filter(i, ([true].filter(i, ("
+      "[true].filter(i, ([true].filter(i, ([true].filter(i, ("
+      "[true].filter(i, ([true].filter(i, ([true].filter(i, ("
+      "10 / this > 0"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+      ") ? true : false).all(j, j)) ? true : false).all(j, j)) ? true : false).all(j, j)"
+  }];
+}
+
+message Arrays {
+  repeated uint64 inputs = 1 [(buf.validate.field).cel_expression = "this.all(value, value > 0u)"];
+  repeated uint32 codes = 2 [(buf.validate.field).cel = {
+    id: "codes", expression: "this == [1u, 4294967295u]"
+  }];
+  option (buf.validate.message).cel = {
+    id: "arrays", expression: "this.codes == [1u, 4294967295u]"
+  };
+}
+
+message Item {
+  optional uint64 optional_a = 1;
+  optional uint64 optional_b = 2;
+  optional string name = 3;
+  float score = 4;
+}
+
+message Containers {
+  repeated Item items = 1;
+  map<string, Item> by_name = 2;
+  option (buf.validate.message).cel = {
+    id: "compatible", expression: "(true ? dyn(this.items) : [this.by_name['key']]).size() == 0"
+  };
+}
+
+message SignedRow { int32 count = 1; }
+message UnsignedRow { uint32 count = 1; }
+
+message Table {
+  string tag = 1;
+  repeated SignedRow rows = 2;
+  repeated UnsignedRow values = 3;
+  option (buf.validate.message).cel = {
+    id: "signed", expression: "(false ? {this.tag: []} : {'k': this.rows})['k'][0].count != 4294967296"
+  };
+  option (buf.validate.message).cel = {
+    id: "unsigned", expression: "(false ? {this.tag: []} : {'k': this.values})['k'][0].count != 4294967296u"
+  };
+}
+
+message Request {
+  uint64 user_id = 1;
+  Item child = 2;
+}
+
+service Policy {
+  rpc Access(Request) returns (Item) {
+    option (pb64.authz.v1.method) = {
+      require_authenticated: true
+      cel: { id: "owner" expression: "dyn(this).request.user_id == this.principal.id" }
+      cel: { id: "reader" expression: "'reader' in dyn(dyn(this)).principal.roles" }
+      cel: { id: "fixed" expression: "['fixed'].all(k, {'fixed': 1} == dyn({k: 1u}))" }
+    };
+  }
+  rpc Reject(Request) returns (Item) {
+    option (pb64.authz.v1.method) = {
+      require_authenticated: true
+      cel: { id: "other" expression: "['other'].all(k, {'fixed': 1} == dyn({k: 1u}))" }
+    };
+  }
+}
+
+message Defaults {
+  Request request = 1;
+  Item items = 2 [(buf.validate.field).cel_expression =
+    "this.name.startsWith('a') && this.optional_a == this.optional_b && !has(this.optional_a) && has(this.optional_b)"];
+  option (buf.validate.message).cel = {
+    id: "absence", expression: "this.items != null && !(this.items == null) && (has(this.items) || (this.items.optional_a == 0u && !has(this.items.optional_a)))"
+  };
+  option (buf.validate.message).cel = {
+    id: "null", expression: "((this.request.user_id == 0u ? dyn(null) : this.request.child) == null) == (this.request.user_id == 0u)"
+  };
+  option (buf.validate.message).cel = {
+    id: "nonnull", expression: "((this.request.user_id == 0u ? dyn(null) : this.request.child) != null) == (this.request.user_id != 0u)"
+  };
+  option (buf.validate.message).cel = {
+    id: "selected", expression: "(has(this.items) ? this.items : this.request.child).optional_a == 0u"
+  };
+  option (buf.validate.message).cel = {
+    id: "selected_presence", expression: "!has(dyn(has(this.items) ? this.items : this.request.child).optional_a)"
+  };
+  option (buf.validate.message).cel = {
+    id: "nested", expression: "dyn(dyn(has(this.items) ? this.items : (has(this.request) ? dyn(this.request.child) : this.items))).name != 'blocked'"
+  };
+  option (buf.validate.message).cel = {
+    id: "score", expression: "(has(this.items) ? this.items : this.request.child).score == 0.0"
+  };
+}
+
+message Presence {
+  uint32 implicit_zero = 1 [
+    (buf.validate.field).uint32.gt = 0,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  optional uint32 explicit_zero = 2 [
+    (buf.validate.field).uint32.gt = 0,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  repeated Arrays ignored = 3 [(buf.validate.field).ignore = IGNORE_ALWAYS];
+  float single = 4;
+  double reading = 5;
+  option (buf.validate.message).cel = { id: "single", expression: "has(this.single)" };
+  option (buf.validate.message).cel = { id: "reading", expression: "has(this.reading)" };
+}
+
+message Bounds {
+  optional string link = 1 [(buf.validate.field).string.uri = true];
+  optional bytes data = 2 [(buf.validate.field).bytes = {
+    prefix: "\000", suffix: "\377", contains: "a"
+  }];
+  optional double exact = 3 [(buf.validate.field).double = { gte: 0.5, lte: 0.5 }];
+  google.protobuf.Timestamp point = 4 [(buf.validate.field).timestamp = {
+    gte: { seconds: 123, nanos: 4 }, lte: { seconds: 123, nanos: 4 }
+  }];
+  google.protobuf.Duration delay = 5 [(buf.validate.field).duration = {
+    gt: { seconds: 0, nanos: 2 }, lt: { seconds: 0, nanos: -2 }
+  }];
+  optional bytes token = 6 [(buf.validate.field).bytes = {
+    in: ["\000\377", "a"], not_in: ["a"]
+  }];
+  optional float finite = 7 [(buf.validate.field).float.finite = true];
+  optional double price = 8 [(buf.validate.field).double.const = -0.15625];
+  google.protobuf.Duration period = 9 [(buf.validate.field).duration = {
+    const: { seconds: -13, nanos: -9 }
+    in: [{ seconds: -13, nanos: -9 }]
+    not_in: [{ seconds: -1 }]
+  }];
+  repeated float samples = 10 [(buf.validate.field).cel = {
+    id: "samples"
+    expression: "this.all(v, !v.isNan() && !v.isInf(-1))"
+  }];
+}

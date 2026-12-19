@@ -1,0 +1,25 @@
+"""Development references used by the differential tests only."""
+
+load("@rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "oracle",
+    testonly = True,
+    srcs = [
+        "cel.go",
+        "inputs.go",
+        "numbers.go",
+    ],
+    visibility = ["//Test:__pkg__"],
+    deps = [
+        "@com_github_google_cel_go//cel:go_default_library",
+        "@com_github_google_cel_go//common/types:go_default_library",
+        "@com_github_google_cel_go//common/types/ref:go_default_library",
+    ],
+)
+
+go_binary(
+    name = "formats",
+    testonly = True,
+    srcs = ["formats/main.go"],
+)

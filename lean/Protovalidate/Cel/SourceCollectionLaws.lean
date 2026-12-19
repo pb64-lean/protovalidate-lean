@@ -92,6 +92,62 @@ theorem RepresentsValue.traverse [Reflect α] (values : List ι)
             pure, Except.pure, Option.bind, Option.map]
           exact RepresentsValue.some (first :: rest)
 
+theorem elements_empty {source : Expr} {value : Value} {native : Primitives.Native}
+    {fuel : Nat} {environment : Environment} (empty : source.emptyCollection)
+    (success : eval native fuel environment source = .ok value) : elements value = .ok [] := by
+  induction fuel generalizing source with
+  | zero => cases success
+  | succ n ih =>
+    unfold Expr.emptyCollection at empty
+    split at empty
+    · have : value = .map [] := (Except.ok.inj success).symm
+      rw [this]; rfl
+    · have : value = .list [] := (Except.ok.inj success).symm
+      rw [this]; rfl
+    · exact ih empty success
+    · obtain ⟨left,right⟩ := Bool.and_eq_true_iff.mp empty
+      rw [eval_conditional] at success
+      cases called : eval native n environment _ <;> rw [called] at success
+      · cases success
+      rename_i v
+      cases v <;> try cases success
+      case boolean b =>
+        cases b
+        · exact ih right success
+        · exact ih left success
+    · contradiction
+
+/-- Generated modules cannot unfold `List.filterM`. Both `filter` and the
+three-argument form of `map` use this empty case. -/
+theorem filterM_empty (p : Value → Except Fault Bool) :
+    List.filterM p [] = pure [] := by
+  simp [List.filterM, List.filterAuxM]
+
+/-- Evaluate the receiver even if its body is unreachable. At the call
+site, definitional equality identifies the traversal in the original
+source and checks what that exact operation returns on no elements. -/
+def ValueCertificate.emptyTraversal [Reflect ρ] [Reflect α]
+    (collection : ValueCertificate native environment fuel source ρ)
+    (original : Expr) (answer : α)
+    (empty : source.emptyCollection) {visit : List Value → Result}
+    (shape : eval native (fuel+1) environment original =
+      (do let xs ← elements (← eval native fuel environment source); visit xs))
+    (base : visit [] = .ok (reflect answer)) :
+    ValueCertificate native environment (fuel + 1) original α where
+  value := collection.value.map (fun _ => answer)
+  correct := by
+    rw [shape]
+    cases h : collection.value with
+    | none =>
+      obtain ⟨e,err⟩ := RepresentsValue.failed (h ▸ collection.correct)
+      rw [err]
+      exact RepresentsValue.error _
+    | some v =>
+      have ok := collection.correct.observed h
+      rw [ok]
+      simp only [bind, Except.bind, elements_empty empty ok, base]
+      exact RepresentsValue.some answer
+
 def ValueCertificate.listMap [Reflect α] [Reflect β]
     (receiver : ValueCertificate native environment fuel receiverSource (List α))
     (name : String) (body : Expr)
@@ -496,6 +552,13 @@ instance (native : Primitives.Native) : ElementEquality native UInt64 where
   compare a b := decide (a = b)
   correct a b := equal_from_apply native _ _ _ (unsigned_equal native a b)
 
+instance (native : Primitives.Native) : ElementEquality native NullValue where
+  compare := (· == ·)
+  correct a b := by
+    cases a; cases b
+    simp only [Primitives.equal, Primitives.depth, reflect, Reflect.reflect]
+    rfl
+
 instance (native : Primitives.Native) : ElementEquality native Bool where
   compare a b := a == b
   correct a b := equal_from_apply native _ _ _ (Primitives.boolean_equal native a b)
@@ -555,6 +618,10 @@ theorem option_bool_guard (yes no : Prop) [Decidable yes] [Decidable no] :
   induction values with
   | nil => rfl
   | cons head tail ih => simp [List.mapM_cons, ih]
+
+-- The higher-order pattern above cannot infer a function from a bare binder.
+theorem option_mapM_id (values : List α) : values.mapM some = some values := by
+  simpa only [List.map_id, id_eq] using option_mapM_some values id
 
 theorem option_filterAuxM_guard (values acc : List α) (condition : α → Prop)
     [DecidablePred condition] (predicate : α → Bool) :

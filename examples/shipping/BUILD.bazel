@@ -7,7 +7,7 @@ validate/toBase at runtime.
 """
 
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
-load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_test")
+load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_library", "lean_test")
 load("@rules_lean_grpc//:defs.bzl", "lean_proto_library")
 load("//protovalidate:defs.bzl", "lean_protovalidate_library")
 
@@ -67,6 +67,7 @@ proto_library(
         "projections.proto",
         "shipping.proto",
     ],
+    visibility = ["//Test:__pkg__"],
     deps = [
         "//examples/common:location_proto",
         "//examples/common:money_proto",
@@ -89,6 +90,7 @@ lean_protovalidate_library(
     lean_proto = ":shipping_lean",
     proto = ":shipping_proto",
     valid_deps = ["//examples/common:money_valid"],
+    visibility = ["//Test:__pkg__"],
 )
 
 # Compile-time audit of the generated soundness/completeness theorems: they
@@ -217,10 +219,32 @@ lean_assurance_test(
     deps = [":shipping_valid"],
 )
 
+genrule(
+    name = "order_presence_lean",
+    testonly = True,
+    srcs = ["order_presence.tsv"],
+    outs = ["OrderPresence.lean"],
+    cmd = "$(location //cmd/cel2lean) -batch $< -namespace OrderPresence -import ShippingLean.shipping > $@",
+    tools = ["//cmd/cel2lean"],
+)
+
+lean_library(
+    name = "order_presence",
+    testonly = True,
+    srcs = [":order_presence_lean"],
+    deps = [
+        ":shipping_lean",
+        "//lean:protovalidate_cel",
+    ],
+)
+
 lean_test(
     name = "shipping_valid_test",
     srcs = ["ShippingValidTest.lean"],
-    deps = [":shipping_valid"],
+    deps = [
+        ":order_presence",
+        ":shipping_valid",
+    ],
 )
 
 lean_test(

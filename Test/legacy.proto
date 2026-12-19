@@ -1,0 +1,18 @@
+syntax = "proto2";
+
+package legacy.v1;
+
+// Base bindings only. The importing validator must supply the observations.
+message Legacy {
+  optional int32 n = 1;
+  optional string s = 2;
+  optional bool b = 3;
+
+  message Detail {
+    optional int32 code = 1;
+    repeated int32 readings = 2;
+  }
+  optional Detail detail = 4;
+  optional float ratio = 5;
+  required int32 req = 6;
+}

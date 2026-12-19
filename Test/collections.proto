@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package regression.v1;
+
+import "Test/edges.proto";
+import "buf/validate/validate.proto";
+
+// Nested types, proof fields and schema witnesses share a Lean namespace.
+message Witness {
+  message schemaBackend { int64 n = 1 [(buf.validate.field).int64.gt = 0]; }
+  message schemaLookups { int64 n = 1 [(buf.validate.field).int64.gt = 0]; }
+  message schema_verified { int64 n = 1 [(buf.validate.field).int64.gt = 0]; }
+  message ValidPred { int64 n = 1 [(buf.validate.field).int64.gt = 0]; }
+  enum schema { ZERO = 0; }
+
+  schemaBackend child = 1;
+  schemaLookups table = 2;
+  schema_verified checked = 3;
+  ValidPred extra = 4;
+  option (buf.validate.message).cel = {
+    id: "ValidPred_1", expression: "this.child.n < 10"
+  };
+}
+
+message Collected {
+  Request request = 1;
+  Item items = 2;
+  repeated Item rows = 3;
+  repeated Witness records = 4 [(buf.validate.field).repeated.max_items = 2];
+  oneof choice {
+    Witness selected = 5;
+    string other = 6;
+  }
+  option (buf.validate.message).cel = {
+    id: "single", expression: "[(has(this.items) ? this.items : this.request.child)][0].optional_a == 0u"
+  };
+  option (buf.validate.message).cel = {
+    id: "mixed", expression: "!has([this.items, (has(this.items) ? this.items : this.request.child)][1].optional_a)"
+  };
+  option (buf.validate.message).cel = {
+    id: "nested", expression: "[[this.items, (has(this.items) ? this.items : this.request.child)]][0][1].name != 'blocked'"
+  };
+  option (buf.validate.message).cel = {
+    id: "keyed", expression: "!has({'one': this.items, 'two': (has(this.items) ? this.items : this.request.child)}.two.optional_b)"
+  };
+  option (buf.validate.message).cel = {
+    id: "branch", expression: "this.selected.child.n != 8"
+  };
+  option (buf.validate.message).cel = {
+    id: "actual", expression: "this.rows.all(i, [i, (has(this.items) ? this.items : this.request.child)][0].optional_a == 0u)"
+  };
+}

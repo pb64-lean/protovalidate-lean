@@ -8,11 +8,44 @@ toolchain that builds real generated code.
 """
 
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
-load("@rules_lean//lean:defs.bzl", "lean_library", "lean_test")
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_lean_grpc//:defs.bzl", "lean_proto_library")
+load("//protovalidate:defs.bzl", "lean_protovalidate_grpc_library")
+load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_binary", "lean_library", "lean_test")
+load(":descriptors.bzl", "descriptors", "proto2_fixture")
+
+diff_test(
+    name = "principal_freshness_test",
+    file1 = "//generated:Pb64Authz/principal.lean",
+    file2 = "//proto/pb64/authz/v1:principal_lean_gen",
+)
+
+diff_test(
+    name = "annotations_freshness_test",
+    file1 = "//generated:Pb64Authz/annotations.lean",
+    file2 = "//proto/pb64/authz/v1:annotations_lean_gen",
+)
+
+diff_test(
+    name = "validator_freshness_test",
+    file1 = "//generated:Pb64AuthzValid/principal.lean",
+    file2 = "//proto/pb64/authz/v1:principal_valid_gen",
+)
+
+test_suite(
+    name = "authz_freshness_test",
+    tests = [
+        ":annotations_freshness_test",
+        ":principal_freshness_test",
+        ":validator_freshness_test",
+    ],
+)
 
 lean_library(
     name = "cel_test_types",
     srcs = ["CelTypes.lean"],
+    deps = ["//lean:protovalidate_cel"],
 )
 
 genrule(
@@ -24,55 +57,83 @@ genrule(
     tools = ["//cmd/cel2lean"],
 )
 
+# Compile the shadowing cases in their own namespace so opening CelCorpus
+# in runtime tests cannot introduce a second meaning for 'some'.
+genrule(
+    name = "batch_names_lean",
+    srcs = ["batch_names.tsv"],
+    outs = ["BatchNames.lean"],
+    cmd = "$(location //cmd/cel2lean) -batch $< -namespace Demo.Presence > $@",
+    tools = ["//cmd/cel2lean"],
+)
+
 lean_library(
     name = "cel_corpus",
-    srcs = [":cel_corpus_lean"],
+    srcs = [
+        ":batch_names_lean",
+        ":cel_corpus_lean",
+    ],
     deps = [
         ":cel_test_types",
         "//lean:protovalidate_cel",
     ],
 )
 
+lean_library(
+    name = "standalone",
+    testonly = True,
+    srcs = ["Standalone.lean"],
+    compile_env = {"PV_TYPES": "$(location Parity/types.jsonl)"},
+    data = ["Parity/types.jsonl"],
+    deps = [
+        ":cel_test_types",
+        "//lean:protovalidate_cel",
+        "//lean:protovalidate_lower",
+    ],
+)
+
 build_test(
     name = "cel_corpus_test",
-    targets = [":cel_corpus"],
+    targets = [
+        ":cel_corpus",
+        ":standalone",
+    ],
 )
 
 lean_test(
     name = "runtime_test",
     srcs = ["RuntimeTest.lean"],
-    deps = ["//lean:protovalidate_cel"],
+    deps = [
+        ":cel_corpus",
+        "//lean:protovalidate_cel",
+    ],
 )
 
-genrule(
-    name = "semantic_corpus_lean",
-    outs = ["SemanticCorpus.lean"],
-    cmd = "$(location //cmd/semanticcorpus) > $@",
-    tools = ["//cmd/semanticcorpus"],
-)
-
+# Go supplies independent labels only in the development test graph.
 lean_test(
     name = "semantic_corpus_test",
-    srcs = [":semantic_corpus_lean"],
+    srcs = ["OracleTest.lean"],
+    args = [
+        "$(rootpath //dev/oracle:oracle)",
+        "$(rootpath Parity/semantic.tsv)",
+    ],
+    data = [
+        "Parity/semantic.tsv",
+        "//dev/oracle:oracle",
+    ],
     deps = ["//lean:protovalidate_cel"],
-)
-
-# Differential battery for Protovalidate.Cel.Format: upstream protovalidate's
-# own conformance expectations for the well-known string formats, rendered as
-# `#guard`s the Lean engine re-decides while elaborating the module. Compiling
-# the library *is* the test.
-genrule(
-    name = "format_corpus_lean",
-    srcs = ["format_corpus.tsv"],
-    outs = ["FormatCorpus.lean"],
-    cmd = "$(location //cmd/formatcorpus) $(location format_corpus.tsv) > $@",
-    tools = ["//cmd/formatcorpus"],
 )
 
 lean_library(
     name = "format_corpus",
-    srcs = [":format_corpus_lean"],
-    deps = ["//lean:protovalidate_cel"],
+    testonly = True,
+    srcs = ["FormatCorpus.lean"],
+    compile_env = {"PV_FORMATS": "$(location format_corpus.tsv)"},
+    data = ["format_corpus.tsv"],
+    deps = [
+        "//lean:protovalidate_cel",
+        "//lean:protovalidate_cel_frontend",
+    ],
 )
 
 build_test(
@@ -81,9 +142,431 @@ build_test(
 )
 
 # Hand-written mirror of the generator's ValidPred/checkPred/ofPred emission:
-# every elaboration assumption the Phase-6 scheme relies on, kept compiling.
+# every elaboration assumption the validator relies on, kept compiling.
 lean_test(
     name = "pred_scheme_test",
     srcs = ["PredSchemeTest.lean"],
     deps = ["//lean:protovalidate_runtime"],
+)
+
+lean_test(
+    name = "cel_frontend_test",
+    srcs = ["CelFrontendTest.lean"],
+    data = [
+        "Parity/parse.jsonl",
+        "Parity/probes.jsonl",
+        "Parity/regex.jsonl",
+        "Parity/types.jsonl",
+    ],
+    deps = ["//lean:protovalidate_lower"],
+)
+
+proto_library(
+    name = "legacy_proto",
+    srcs = ["legacy.proto"],
+)
+
+proto2_fixture(
+    name = "legacy_lean_gen",
+    src = "legacy.proto",
+    module_prefix = "EdgesLean",
+)
+
+lean_library(
+    name = "legacy_lean",
+    srcs = [":legacy_lean_gen"],
+    strip_module_prefix = "Test",
+    deps = [
+        "@grpc_lean_protobuf//:protobuf",
+        "@rules_lean_grpc//:grpc_lean",
+    ],
+)
+
+proto_library(
+    name = "edges_proto",
+    srcs = [
+        "carriers.proto",
+        "collections.proto",
+        "collision.proto",
+        "edges.proto",
+        "groups.proto",
+        "imported.proto",
+        "keywords.proto",
+    ],
+    deps = [
+        ":legacy_proto",
+        "//proto/pb64/authz/v1:annotations_proto",
+        "@protobuf//:descriptor_proto",
+        "@protobuf//:duration_proto",
+        "@protobuf//:timestamp_proto",
+        "@protovalidate//proto/protovalidate/buf/validate:validate_proto",
+    ],
+)
+
+lean_proto_library(
+    name = "edges_lean",
+    proto = ":edges_proto",
+    proto_deps = [":legacy_lean"],
+)
+
+lean_protovalidate_grpc_library(
+    name = "edges_valid",
+    lean_proto = ":edges_lean",
+    proto = ":edges_proto",
+)
+
+lean_test(
+    name = "generated_test",
+    srcs = ["GeneratedTest.lean"],
+    deps = [
+        ":edges_valid",
+        "//lean:protovalidate_elaborator",
+    ],
+)
+
+descriptors(
+    name = "edge_descriptors",
+    protos = [":edges_proto"],
+)
+
+lean_test(
+    name = "plugin_test",
+    srcs = ["PluginTest.lean"],
+    args = [
+        "$(rootpath //cmd/protoc-gen-lean-protovalidate)",
+        "$(rootpaths :edge_descriptors)",
+    ],
+    data = [
+        ":edge_descriptors",
+        "//cmd/protoc-gen-lean-protovalidate",
+    ],
+    deps = [
+        "//proto/pb64/authz/v1:annotations_lean",
+        "@grpc_lean_protobuf//Protobuf/Google:plugin",
+    ],
+)
+
+descriptors(
+    name = "example_descriptors",
+    protos = [
+        "//examples/authz:service_proto",
+        "//examples/common:delivery_proto",
+        "//examples/common:itinerary_proto",
+        "//examples/common:route_proto",
+        "//examples/shipping:shipping_proto",
+    ],
+)
+
+lean_library(
+    name = "schema_fingerprint",
+    srcs = ["SchemaFingerprint.lean"],
+    deps = ["//lean:protovalidate_schema_meaning"],
+)
+
+lean_test(
+    name = "descriptor_test",
+    srcs = ["DescriptorTest.lean"],
+    args = [
+        "$(rootpath Parity/requests.jsonl)",
+        "$(rootpath Parity/schemas.tsv)",
+        "$(rootpaths :example_descriptors)",
+    ],
+    data = [
+        "Parity/requests.jsonl",
+        "Parity/schemas.tsv",
+        ":example_descriptors",
+    ],
+    deps = [
+        ":schema_fingerprint",
+        "//lean:protovalidate_generator",
+        "@grpc_lean_protobuf//Protobuf:base64",
+    ],
+)
+
+_EXAMPLE_VALIDATORS = [
+    "//examples/authz:service_valid",
+    "//examples/common:delivery_valid",
+    "//examples/common:itinerary_valid",
+    "//examples/common:location_valid",
+    "//examples/common:money_valid",
+    "//examples/common:route_valid",
+    "//examples/common:waypoint_valid",
+    "//examples/shipping:shipping_valid",
+    "//proto/pb64/authz/v1:principal_valid",
+]
+
+lean_library(
+    name = "validator_surface",
+    testonly = True,
+    srcs = ["ValidatorSurface.lean"],
+    compile_env = {"PV_SCHEMAS": "$(location Parity/schemas.tsv)"},
+    data = ["Parity/schemas.tsv"],
+    deps = [
+        ":schema_fingerprint",
+        "//Conformance:supported_cases_valid",
+    ] + _EXAMPLE_VALIDATORS,
+)
+
+build_test(
+    name = "validator_surface_test",
+    targets = [":validator_surface"],
+)
+
+lean_binary(
+    name = "emit_semantics",
+    testonly = True,
+    srcs = ["EmitSemantics.lean"],
+    deps = ["//lean:protovalidate_lower"],
+)
+
+genrule(
+    name = "lean_semantics",
+    testonly = True,
+    srcs = [
+        "Parity/semantic.tsv",
+        "cel_regressions.tsv",
+    ],
+    outs = ["LeanSemantics.lean"],
+    cmd = "$(location :emit_semantics) $(location Parity/semantic.tsv) $(location cel_regressions.tsv) > $@",
+    tools = [":emit_semantics"],
+)
+
+lean_test(
+    name = "lean_semantics_test",
+    srcs = [":lean_semantics"],
+    deps = ["//lean:protovalidate_cel"],
+)
+
+sh_test(
+    name = "cel_cli_test",
+    srcs = ["cel_cli_test.sh"],
+    args = ["$(rootpath //cmd/cel2lean)"],
+    data = ["//cmd/cel2lean"],
+)
+
+lean_library(
+    name = "compiled_validator",
+    srcs = ["CompiledValidator.lean"],
+    deps = [
+        "//cmd/sourcecert:certificates",
+        "//lean:protovalidate_schema_composition",
+    ],
+)
+
+lean_test(
+    name = "schema_certificate_test",
+    srcs = ["SchemaCertificateTest.lean"],
+    deps = [":compiled_validator"],
+)
+
+lean_assurance_test(
+    name = "certificate_composition_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [],
+    expected_opaque_constants = [],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "Test.CompiledValidator",
+        "SourceCertificates",
+        "SourceFixtures",
+        "Protovalidate",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = {
+        "defaults_nonvacuous": "∀ (α : Type) [inst : Inhabited α] [inst_1 : Cel.Source.Reflect α] (t : Cel.Timestamp), ∃ n, NestedDefaults n ∧ InnerDefaults n α ∧ Cel.Source.Compiler.Floating n ∧ Cel.Source.Compiler.FloatingClassification ∧ Cel.Source.Compiler.FloatingParsing n ∧ Cel.Source.Compiler.FloatingText n ∧ Cel.Source.Compiler.TimeParsing n ∧ Cel.Source.Compiler.Clock n t ∧ Cel.Source.Compiler.Recognizes n",
+        "Checkout.compiled": "∀ (x : Checkout.Request), Protovalidate.Schema.Certificate Checkout.native Checkout.schema (Checkout.observe x) (Checkout.Valid x)",
+        "Checkout.validate_iff": "∀ (x : Checkout.Request), (Checkout.validate x).isOk = true ↔ Checkout.schema.Accepts Checkout.native (Checkout.observe x)",
+        "certificate0_checked": "∀ (native : Cel.Source.Primitives.Native) (environment : Cel.Source.Environment) (x : Int64), environment \"this\" = some (Cel.Source.reflect x) → Cel.Source.Certified native environment 2 (Cel.Source.Expr.call \"_>_\" none [Cel.Source.Expr.ident \"this\", Cel.Source.Expr.literal (Cel.Source.Literal.signed 0)]) (x > 0) (¬ x > 0)",
+    },
+    principal_theorems = [
+        "defaults_nonvacuous",
+        "Checkout.compiled",
+        "Checkout.validate_iff",
+        "certificate0_checked",
+    ],
+    unaudited_module_prefixes = [
+        "Binary",
+        "Protobuf",
+    ],
+    deps = [":compiled_validator"],
+)
+
+# Every compiled validator must discharge its assumptions on one concrete
+# backend, including shared observations imported through different owners.
+_VERIFIED = {
+    name.replace("«example»", "example") + ".schema_verified": (
+        "∀ (time : Cel.Timestamp) (b : {base}), {n}.ValidPred b ↔ " +
+        "Protovalidate.Schema.MessageRules.Accepts ({n}.schemaBackend time) {n}.schemaRules ({n}.schemaValue b)"
+    ).format(base = name.removeprefix("Valid.").replace(".Valid.", "."), n = name)
+    for name in [
+        "Valid.Box",
+        "Valid.Carriers",
+        "Valid.M",
+        "Valid.Nullable",
+        "authz.«example».v1.Valid.CreateRequest",
+        "authz.«example».v1.Valid.LookupRequest",
+        "buf.validate.conformance.cases.Valid.BoolConstFalse",
+        "buf.validate.conformance.cases.Valid.BoolConstTrue",
+        "catalog.v1.Valid.ActiveRules",
+        "catalog.v1.Valid.C",
+        "catalog.v1.Valid.DataBatch",
+        "catalog.v1.Valid.Destination",
+        "catalog.v1.Valid.Directory",
+        "catalog.v1.Valid.DynamicHome",
+        "catalog.v1.Valid.FormatChecks",
+        "catalog.v1.Valid.IndexedDefaults",
+        "catalog.v1.Valid.Measurements",
+        "catalog.v1.Valid.NumericLimits",
+        "catalog.v1.Valid.P",
+        "catalog.v1.Valid.Payment",
+        "catalog.v1.Valid.Product",
+        "catalog.v1.Valid.Profile",
+        "catalog.v1.Valid.Readings",
+        "catalog.v1.Valid.ReservedFields",
+        "catalog.v1.Valid.RuleNames",
+        "catalog.v1.Valid.SchemaChild",
+        "catalog.v1.Valid.SchemaCollectionItems",
+        "catalog.v1.Valid.SchemaComposition",
+        "catalog.v1.Valid.SchemaEnumPresence",
+        "catalog.v1.Valid.SchemaFlags",
+        "catalog.v1.Valid.SchemaFloatZero",
+        "catalog.v1.Valid.SchemaMessageOneof",
+        "catalog.v1.Valid.SchemaRecursiveObservation",
+        "catalog.v1.Valid.SchemaRequiredZero",
+        "catalog.v1.Valid.SchemaScalarPresence",
+        "catalog.v1.Valid.SchemaSingleton",
+        "catalog.v1.Valid.SchemaTable",
+        "common.v1.Valid.Delivery",
+        "common.v1.Valid.Itinerary",
+        "common.v1.Valid.Journey",
+        "common.v1.Valid.Money",
+        "common.v1.Valid.Route",
+        "common.v1.Valid.Waypoint",
+        "pb64.authz.v1.Valid.Principal",
+        "regression.v1.Valid.ArmCollision",
+        "regression.v1.Valid.Arrays",
+        "regression.v1.Valid.Bounds",
+        "regression.v1.Valid.Branches",
+        "regression.v1.Valid.Capture",
+        "regression.v1.Valid.Collected",
+        "regression.v1.Valid.CollectedPresence",
+        "regression.v1.Valid.Containers",
+        "regression.v1.Valid.Contains",
+        "regression.v1.Valid.Defaults",
+        "regression.v1.Valid.DescriptorSpan",
+        "regression.v1.Valid.Example",
+        "regression.v1.Valid.ImportedPresence",
+        "regression.v1.Valid.ItemLimit",
+        "regression.v1.Valid.ManyChoices",
+        "regression.v1.Valid.MapKeys",
+        "regression.v1.Valid.Names",
+        "regression.v1.Valid.Names.Child",
+        "regression.v1.Valid.Presence",
+        "regression.v1.Valid.RepeatedLimit",
+        "regression.v1.Valid.ReservedGroups",
+        "regression.v1.Valid.Scoped",
+        "regression.v1.Valid.Table",
+        "regression.v1.Valid.Traversal",
+        "regression.v1.Valid.Witness.schemaBackend",
+        "regression.v1.Valid.Witness.schemaLookups",
+        "regression.v1.Valid.Witness.schema_verified",
+        "shipping.v1.Valid.Item",
+        "shipping.v1.Valid.Order",
+    ]
+}
+
+# Witness reserves schema and ValidPred for nested types in the raw proto.
+_VERIFIED["regression.v1.Valid.Witness.schema_1.schema_verified"] = (
+    "∀ (time : Cel.Timestamp) (b : regression.v1.Witness), regression.v1.Valid.Witness.ValidPred b ↔ " +
+    "Protovalidate.Schema.MessageRules.Accepts (regression.v1.Valid.Witness.schema_1.schemaBackend time) " +
+    "regression.v1.Valid.Witness.schema_1.schemaRules (regression.v1.Valid.Witness.schema_1.schemaValue b)"
+)
+_VERIFIED["regression.v1.Valid.Witness.ValidPred_1.schema_verified"] = (
+    "∀ (time : Cel.Timestamp) (b : regression.v1.Witness.ValidPred), regression.v1.Valid.Witness.ValidPred_1.ValidPred b ↔ " +
+    "Protovalidate.Schema.MessageRules.Accepts (regression.v1.Valid.Witness.ValidPred_1.schemaBackend time) " +
+    "regression.v1.Valid.Witness.ValidPred_1.schemaRules (regression.v1.Valid.Witness.ValidPred_1.schemaValue b)"
+)
+
+lean_assurance_test(
+    name = "generated_witness_assurance",
+    allowed_axioms = [
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
+    ],
+    expected_extern_declarations = {},
+    expected_implemented_by = {},
+    expected_native_targets = [
+        "@http2-lean+//native:lean_runtime_headers",
+        "@http2-lean+//native:posix_ffi",
+        "@rules_lean_grpc+//Zlib:lean_runtime_headers",
+        "@rules_lean_grpc+//Zlib:zlib_shim",
+        "@tls13-lean++_repo_rules+bearssl//:aes_gcm",
+        "@tls13-lean++_repo_rules+fiat_crypto//:fiat_nist",
+        "@tls13-lean++_repo_rules+hacl//:hacl",
+        "@tls13-lean++_repo_rules+mlkem_native//:mlkem768",
+        "@tls13-lean+//HaclStar:hacl_shim",
+        "@tls13-lean+//HaclStar:lean_runtime_headers",
+        "@zlib+//:z",
+    ],
+    expected_opaque_constants = [],
+    expected_partial_definitions = [
+        "Cel.Source.instReprValue.repr",
+        "Cel.Source.instReprExpr.repr",
+    ],
+    expected_unsafe_constants = [],
+    module_prefixes = [
+        "AuthzExampleValid",
+        "DeliveryValid",
+        "EdgesValid",
+        "ItineraryValid",
+        "LocationValid",
+        "MoneyValid",
+        "Pb64AuthzValid",
+        "Protovalidate",
+        "RouteValid",
+        "ShippingValid",
+        "SupportedCasesValid",
+        "WaypointValid",
+    ],
+    policy_mode = "exact",
+    principal_theorem_types = _VERIFIED,
+    principal_theorems = sorted(_VERIFIED.keys()),
+    # The base wire codecs come from grpc-lean. Audit all validators and
+    # the full Protovalidate closure above.
+    unaudited_module_prefixes = [
+        "AuthzExampleLean",
+        "Binary",
+        "DeliveryLean",
+        "EdgesLean",
+        "Grpc",
+        "HaclStar",
+        "Http2",
+        "ItineraryLean",
+        "LocationLean",
+        "MoneyLean",
+        "Pb64Authz",
+        "Protobuf",
+        "RouteLean",
+        "ShippingLean",
+        "SupportedCasesLean",
+        "TLS13",
+        "Tls",
+        "WaypointLean",
+        "Zlib",
+    ],
+    deps = [
+        ":edges_valid",
+        "//Conformance:supported_cases_valid",
+    ] + _EXAMPLE_VALIDATORS,
 )

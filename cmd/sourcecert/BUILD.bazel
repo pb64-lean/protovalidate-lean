@@ -1,18 +1,11 @@
-load("@rules_go//go:def.bzl", "go_binary", "go_library")
 load("@rules_lean//lean:defs.bzl", "lean_assurance_test", "lean_library")
 
-go_binary(
-    name = "sourcecert",
-    embed = [":sourcecert_lib"],
-    importpath = "github.com/petersonbill64/protovalidate-lean/cmd/sourcecert",
-    visibility = ["//visibility:public"],
-)
-
-genrule(
+filegroup(
     name = "sourcecert_lean",
-    outs = ["SourceCertificates.lean"],
-    cmd = "$(location :sourcecert) > $@",
-    tools = [":sourcecert"],
+    srcs = [
+        "SourceCertificates.lean",
+        "SourceFixtures.lean",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -20,13 +13,10 @@ lean_library(
     name = "certificates",
     srcs = [":sourcecert_lean"],
     strip_module_prefix = "cmd/sourcecert",
+    visibility = ["//Test:__pkg__"],
     deps = [
-        "//lean:protovalidate_source_collection_laws",
-        "//lean:protovalidate_source_compiler_formats",
-        "//lean:protovalidate_source_compiler_numeric",
-        "//lean:protovalidate_source_compiler_time",
-        "//lean:protovalidate_source_map_laws",
-        "//lean:protovalidate_source_map_observation",
+        "//lean:protovalidate_elaborator",
+        "//lean:protovalidate_source_witness",
     ],
 )
 
@@ -48,8 +38,12 @@ lean_assurance_test(
     expected_unsafe_constants = [],
     module_prefixes = [
         "SourceCertificates",
+        "SourceFixtures",
+        "Protovalidate.Codegen",
         "Protovalidate.Cel",
         "Protovalidate.Schema.Recognizers",
+        "Protovalidate.Schema",
+        "Protovalidate.Runtime",
     ],
     policy_mode = "exact",
     principal_theorem_types = {
@@ -127,12 +121,4 @@ lean_assurance_test(
         "Protobuf",
     ],
     deps = [":certificates"],
-)
-
-go_library(
-    name = "sourcecert_lib",
-    srcs = ["main.go"],
-    importpath = "github.com/petersonbill64/protovalidate-lean/cmd/sourcecert",
-    visibility = ["//visibility:private"],
-    deps = ["//celtolean"],
 )
