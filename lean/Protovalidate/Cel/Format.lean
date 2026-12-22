@@ -1,5 +1,11 @@
 module
 
+public import CommonUtils.Codecs.Hex
+public import CommonUtils.Net.Cidr
+public import CommonUtils.Net.Host
+public import CommonUtils.Net.Ip
+public import CommonUtils.Text.Utf8
+
 /-!
 protovalidate's string-format predicates (email, hostname, IP, URI, ...),
 following the grammars its CEL extensions implement. All checks are
@@ -10,41 +16,22 @@ ASCII-oriented, matching protovalidate (no IDN support).
 
 namespace Cel.Format
 
+open CommonUtils
+
 /-! ## Hostnames (RFC 1034 preferred syntax, protovalidate profile) -/
 
-def isHostnameLabel (label : String) : Bool :=
-  let cs := label.toList
-  label.length ≥ 1 && label.length ≤ 63 &&
-    cs.all (fun c => c.isAlphanum || c == '-') &&
-    !label.startsWith "-" && !label.endsWith "-"
+def isHostnameLabel (label : String) : Bool := Net.isHostnameLabel label
 
-/-- Hostname: ≤253 chars, dot-separated labels of ≤63 alphanumeric/hyphen
-chars without leading/trailing hyphens, a single optional trailing dot (the
-DNS root), and a non-numeric right-most label.
-
-The length bound counts the trailing dot, matching protovalidate (whose prose
-says "excluding the optional trailing dot" but whose check does not). -/
-def isHostname (s : String) : Bool :=
-  s.length ≤ 253 &&
-    let str := if s.endsWith "." then (s.dropEnd 1).toString else s
-    let labels := str.splitOn "."
-    labels.all isHostnameLabel &&
-      match labels.getLast? with
-      | some last => !last.toList.all Char.isDigit
-      | none => false
+/-- The 253-character limit includes the optional trailing dot. -/
+def isHostname (s : String) : Bool := Net.isHostname s
 
 /-! ## IP addresses -/
 
 /-- Strict IPv4 octet: 1-3 digits, no leading zeros, ≤ 255. -/
 def ipv4Octet? (part : String) : Option Nat :=
-  let cs := part.toList
-  if cs.isEmpty || cs.length > 3 || !cs.all Char.isDigit then none
-  else if cs.length > 1 && cs.head? == some '0' then none
-  else
-    let v := cs.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0
-    if v ≤ 255 then some v else none
+  Net.Ipv4.parseOctet? part.toList
 
-/-- IPv4 as a 32-bit value. -/
+/-- Keep the `String.splitOn` shape checked by `ipv4Value?_length`. -/
 def ipv4Value? (s : String) : Option Nat := do
   let parts := s.splitOn "."
   if parts.length != 4 then none
@@ -53,64 +40,20 @@ def ipv4Value? (s : String) : Option Nat := do
 
 def isIpv4 (s : String) : Bool := (ipv4Value? s).isSome
 
-def hexGroup? (part : String) : Option Nat :=
-  let cs := part.toList
-  if cs.isEmpty || cs.length > 4 then none
-  else
-    cs.foldlM
-      (fun acc c =>
-        if c.isDigit then some (acc * 16 + (c.toNat - 48))
-        else if 'a' ≤ c && c ≤ 'f' then some (acc * 16 + c.toNat - 87)
-        else if 'A' ≤ c && c ≤ 'F' then some (acc * 16 + c.toNat - 55)
-        else none)
-      0
+def hexGroup? (part : String) : Option Nat := Net.Ipv6.parseHextet? part
 
-/-- Groups of an uncompressed IPv6 piece; a trailing IPv4 tail counts as two
-groups. `none` on any invalid group. -/
-def ipv6Groups? (piece : String) : Option (List Nat) := do
-  if piece.isEmpty then some []
-  else
-    let parts := piece.splitOn ":"
-    let rec walk : List String → Option (List Nat)
-      | [] => some []
-      | [last] =>
-        if (last.splitOn "." |>.length) == 4 then do
-          let v ← ipv4Value? last
-          some [v / 65536, v % 65536]
-        else do
-          some [← hexGroup? last]
-      | p :: rest => do
-        let g ← hexGroup? p
-        let gs ← walk rest
-        some (g :: gs)
-    walk parts
+def ipv6Groups? (piece : String) : Option (List Nat) :=
+  Net.Ipv6.parseGroups? piece true
 
-/-- IPv6 as a 128-bit value (RFC 4291 text form, one `::` compression,
-optional embedded IPv4 tail, no zone). -/
-def ipv6Value? (s : String) : Option Nat := do
-  let joined (gs : List Nat) : Nat := gs.foldl (fun acc g => acc * 65536 + g) 0
-  match s.splitOn "::" with
-  | [only] => do
-    let gs ← ipv6Groups? only
-    if gs.length == 8 then some (joined gs) else none
-  | [l, r] => do
-    -- Compression inserts at least one group after the left piece.
-    -- An embedded IPv4 address must occupy the final two groups.
-    guard (!l.contains '.')
-    let ls ← ipv6Groups? l
-    let rs ← ipv6Groups? r
-    if ls.length + rs.length ≥ 8 then none
-    else some (joined ls * 2 ^ (16 * (8 - ls.length)) + joined rs)
-  | _ => none
+/-- IPv6 as a 128-bit value, without a zone identifier. -/
+def ipv6Value? (s : String) : Option Nat :=
+  (Net.Ipv6.parseBits? s).map (·.toNat)
 
 /-- IPv6 in RFC 4291 text form, without a zone identifier, as required for
 address prefixes and URI IP-literals. -/
 def isIpv6Addr (s : String) : Bool := (ipv6Value? s).isSome
 
-/-- Strip an optional RFC 4007 zone identifier (`fe80::1%en0`). protovalidate
-permits any non-empty zone string; a `%` with nothing after it is invalid, and
-so is a `%` inside what would otherwise be the address (the zone runs to the
-end of the string). -/
+/-- CEL accepts any nonempty suffix after the first `%` as a zone. -/
 def stripZoneId (s : String) : Option String :=
   match s.toList.findIdx? (· == '%') with
   | none => some s
@@ -129,29 +72,13 @@ def isIp (s : String) (version : Int := 0) : Bool :=
   else if version == 0 then isIpv4 s || isIpv6 s
   else false
 
-/-- CIDR prefix: `ip/len`, decimal length without leading zeros and within
-the family's bit width; strict additionally requires all host bits clear. -/
+/-- Strict prefixes must have all host bits clear. -/
 def isIpPrefix (s : String) (version : Int := 0) (strict : Bool := false) : Bool :=
-  match s.splitOn "/" with
-  | [ip, lenS] =>
-    let lenOk :=
-      let cs := lenS.toList
-      !cs.isEmpty && cs.all Char.isDigit && (cs.length == 1 || cs.head? != some '0')
-    if !lenOk then false
-    else
-      let len := lenS.toList.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0
-      let check (bits : Nat) (value : Option Nat) : Bool :=
-        match value with
-        | none => false
-        | some v =>
-          len ≤ bits && (!strict || v % 2 ^ (bits - len) == 0)
-      match version with
-      | 4 => check 32 (ipv4Value? ip)
-      | 6 => check 128 (ipv6Value? ip)
-      | 0 =>
-        (if isIpv4 ip then check 32 (ipv4Value? ip) else check 128 (ipv6Value? ip))
-      | _ => false
-  | _ => false
+  (Net.parseCidr? s).any fun p =>
+    let family : Int := match p with
+      | .v4 _ => 4
+      | .v6 _ => 6
+    (version == 0 || version == family) && (!strict || Net.canonical p == p)
 
 /-! ## Email (HTML living standard, as protovalidate defines it) -/
 
@@ -167,15 +94,8 @@ def isEmailLocalChar (c : Char) : Bool :=
     c == '?' || c == '^' || c == '_' || c == '`' || c == '{' || c == '|' ||
     c == '}' || c == '~'
 
-/-- Domain label of an email address: 1–63 alphanumerics and hyphens starting
-and ending with an alphanumeric. Unlike `isHostname`'s labels there is no
-trailing-dot form and an all-digit right-most label is allowed. -/
-def isEmailDomainLabel (label : String) : Bool :=
-  let cs := label.toList
-  1 ≤ cs.length && cs.length ≤ 63 &&
-    cs.all (fun c => c.isAlphanum || c == '-') &&
-    cs.head?.elim false Char.isAlphanum &&
-    cs.getLast?.elim false Char.isAlphanum
+/-- Email domains allow a numeric final label and forbid a trailing dot. -/
+def isEmailDomainLabel (label : String) : Bool := isHostnameLabel label
 
 /-- Email: `local@domain`, exactly one `@` (it is in neither character set). -/
 def isEmail (s : String) : Bool :=
@@ -187,10 +107,9 @@ def isEmail (s : String) : Bool :=
 
 /-! ## Host and port -/
 
+/-- CEL disallows leading zeros in ports. -/
 def isPort (s : String) : Bool :=
-  let cs := s.toList
-  !cs.isEmpty && cs.all Char.isDigit && (cs.length == 1 || cs.head? != some '0') &&
-    cs.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0 ≤ 65535
+  (s == "0" || !s.startsWith '0') && (Net.parsePort? s).isSome
 
 /-- Code-point index of the last occurrence of `c` in `s`. -/
 def lastIndexOf? (s : String) (c : Char) : Option Nat :=
@@ -232,8 +151,7 @@ def isSubDelim (c : Char) : Bool :=
   c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' ||
     c == '*' || c == '+' || c == ',' || c == ';' || c == '='
 
-def isHexDigit (c : Char) : Bool :=
-  c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
+def isHexDigit (c : Char) : Bool := (Codecs.Hex.nibbleVal? c).isSome
 
 /-- Validate a run of characters allowing pct-encoding: every char satisfies
 `ok`, or begins a valid `%HH` triple. -/
@@ -252,11 +170,7 @@ unless it is used to represent a UTF-8 character sequence." protovalidate
 enforces this, so `foo%c3x%96` (a truncated two-byte sequence) is not a valid
 host even though every triple is syntactically well-formed. -/
 
-def hexValue (c : Char) : Nat :=
-  if c.isDigit then c.toNat - 48
-  else if 'a' ≤ c && c ≤ 'f' then c.toNat - 87
-  else if 'A' ≤ c && c ≤ 'F' then c.toNat - 55
-  else 0
+def hexValue (c : Char) : Nat := (Codecs.Hex.nibbleVal? c).getD 0
 
 /-- Percent-decode to bytes. Non-`%` characters are ASCII here (everything else
 is rejected by the host character classes), so a code point is a byte. -/
@@ -268,33 +182,7 @@ def pctDecode : List Char → List UInt8
 /-- UTF-8 continuation byte. -/
 def isCont (b : UInt8) : Bool := 0x80 ≤ b && b ≤ 0xbf
 
-/-- Well-formed UTF-8 (RFC 3629): no overlong encodings, no surrogates,
-nothing above U+10FFFF — what Go's `utf8.Valid` accepts. -/
-def utf8Valid : List UInt8 → Bool
-  | [] => true
-  | b0 :: rest =>
-    if b0 ≤ 0x7f then utf8Valid rest
-    else if 0xc2 ≤ b0 && b0 ≤ 0xdf then
-      match rest with
-      | b1 :: rest' => isCont b1 && utf8Valid rest'
-      | [] => false
-    else if 0xe0 ≤ b0 && b0 ≤ 0xef then
-      match rest with
-      | b1 :: b2 :: rest' =>
-        -- E0 excludes overlongs (A0..BF), ED excludes surrogates (80..9F).
-        let lo : UInt8 := if b0 == 0xe0 then 0xa0 else 0x80
-        let hi : UInt8 := if b0 == 0xed then 0x9f else 0xbf
-        lo ≤ b1 && b1 ≤ hi && isCont b2 && utf8Valid rest'
-      | _ => false
-    else if 0xf0 ≤ b0 && b0 ≤ 0xf4 then
-      match rest with
-      | b1 :: b2 :: b3 :: rest' =>
-        -- F0 excludes overlongs (90..BF), F4 caps at U+10FFFF (80..8F).
-        let lo : UInt8 := if b0 == 0xf0 then 0x90 else 0x80
-        let hi : UInt8 := if b0 == 0xf4 then 0x8f else 0xbf
-        lo ≤ b1 && b1 ≤ hi && isCont b2 && isCont b3 && utf8Valid rest'
-      | _ => false
-    else false
+def utf8Valid (bs : List UInt8) : Bool := Text.Utf8.validate bs.toByteArray
 
 def isSchemeOk (s : String) : Bool :=
   match s.toList with

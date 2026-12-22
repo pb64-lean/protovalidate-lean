@@ -124,7 +124,9 @@ diagnostic checks now exercise the real plugin, compiled edge cases in
   checks all 179 diagnostic occurrences in the examples and conformance
   modules by declaration, field path, rule ID and message.
 - `assurance.tsv` records the principal type maps, trust limits and audit
-  scopes of the 18 original exact policies. The full suite runs 23 exact
+  scopes of the 18 original exact policies. The gate requires the added
+  `CommonUtils` exclusion for each affected policy and checks the original
+  limits against the snapshot. The full suite runs 23 exact
   policies with 423 principal statement entries. The generated witness
   policy covers all 75 concrete `schema_verified` theorems, including
   `Route` with both owners' observations of `Location`.

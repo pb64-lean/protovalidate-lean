@@ -27,8 +27,8 @@ def Language (pattern input : String) : Prop :=
   ∃ a, Derives .choice pattern.toList [] a ∧ PartialMatch a input.toList
 
 theorem matches_iff (a : Ast) (input : String) :
-    search (compileAst a).1 (compileAst a).2 input = true ↔ PartialMatch a input.toList := by
-  simp only [search_correct, compileAst_correct, PartialMatch]
+    search (compileAst a).1 (compileAst a).2 input = true ↔ PartialMatch a input.toList :=
+  CommonUtils.Pattern.Regex.matches_iff a input
 
 theorem checked_iff (pattern input : String) (b : Bool) :
     regexMatchChecked input pattern = .ok b ↔

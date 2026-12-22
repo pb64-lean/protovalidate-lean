@@ -1,6 +1,7 @@
 module
 
 public import Protovalidate.Cel.SourceSyntax
+import CommonUtils.Codecs.Hex
 import Protovalidate.Cel.ParseDouble
 import Protovalidate.Codegen.Source
 
@@ -12,6 +13,7 @@ selection, type checking and any simplification. Offsets count code points.
 namespace Protovalidate.Codegen.CEL
 
 open Cel.Source
+open CommonUtils.Codecs.Hex (nibbleVal?)
 
 private inductive Token where
   | id (name : String) | field (name : String) | sym (op : String)
@@ -30,9 +32,6 @@ private def scan (s : Input) (start : Nat) (p : Char → Bool) : Nat := Id.run d
 
 private def slice (s : Input) (i j : Nat) := String.ofList (s.extract i j).toList
 
-private def digit (c : Char) :=
-  if c.isDigit then c.toNat - 48 else c.toLower.toNat - 87
-
 private def escape (s : Input) (i : Nat) (bytes : Bool) : Except String (Char × Nat × Bool) := do
   let c := ch s i
   let oct := c ≥ '0' && c ≤ '3'
@@ -44,9 +43,9 @@ private def escape (s : Input) (i : Nat) (bytes : Bool) : Except String (Char ×
     let start := if oct then i else i + 1
     let mut value := 0
     for j in [start:start + count] do
-      let d := ch s j
-      unless d.isHexDigit && (!oct || d ≤ '7') do throw "invalid escape digits"
-      value := value * (if oct then 8 else 16) + digit d
+      let some d := nibbleVal? (ch s j) | throw "invalid escape digits"
+      if oct && d ≥ 8 then throw "invalid escape digits"
+      value := value * (if oct then 8 else 16) + d
     unless value.isValidChar do throw "invalid Unicode scalar"
     return (Char.ofNat value, start + count, bytes)
   let c ← match c with
@@ -170,7 +169,8 @@ private def number (text : String) (real unsigned negative : Bool) : Parser Expr
   let hex := text.startsWith "0x"
   let mut n := 0
   for c in (if hex then text.toList.drop 2 else text.toList) do
-    n := n * (if hex then 16 else 10) + digit c
+    let some d := nibbleVal? c | failAt "invalid integer literal"
+    n := n * (if hex then 16 else 10) + d
     if n ≥ 2^64 then failAt "integer literal overflow"
   if unsigned then return .literal (.unsigned n)
   if n > 2^63 || (!negative && n == 2^63) then failAt "signed literal overflow"

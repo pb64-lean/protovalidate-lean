@@ -6,11 +6,30 @@ import Protovalidate.Codegen.Source
 
 open Protovalidate.Codegen.CEL
 
+#guard Cel.Regex.accepts "^[a-z][a-z0-9-]*$"
+#guard Cel.Regex.accepts "^(cat|dog)$"
+#guard Cel.Regex.accepts "^a{2,3}\\d\\w\\s$"
+#guard !Cel.Regex.accepts "(?i)x"
+#guard !Cel.Regex.accepts "\\bword"
+#guard !Cel.Regex.accepts "(?P<name>a)"
+#guard !Cel.Regex.accepts "a{1000}"
+#guard !Cel.Regex.accepts "[a-"
+#guard Cel.regexMatchChecked "admin" "^admin$" matches .ok true
+#guard Cel.regexMatchChecked "admin" "(?i)admin" matches .error _
+
 -- Literal certificates reduce the admission check in the kernel, including
 -- sorting overlapping ranges before complementing a negated class.
+example : Cel.Regex.accepts "^[^a-z_]+$" = true := by decide +kernel
 example : Cel.Regex.accepts "^[^d-hg-kab-cA-EA-Ya-z-]{1,9}$" = true := by decide +kernel
 example : Cel.Regex.accepts "(?:[]-]|[abc\\t])" = true := by decide +kernel
 example : Cel.Regex.accepts "^[^d-a]$" = false := by decide +kernel
+
+-- A range spanning the surrogate gap and two separate scalars have
+-- different sizes for CEL's mixed-folding check.
+example : Cel.Regex.accepts "[\\x{D7FF}-\\x{E000}]a|\\x{D7FF}b" = true := by decide +kernel
+example : Cel.Regex.accepts "[\\x{D7FF}\\x{E000}]a|\\x{D7FF}b" = false := by decide +kernel
+example : Cel.Regex.accepts "[^\\x00-\\x{D7FE}\\x{E001}-\\x{10FFFF}]a|\\x{D7FF}b" = true := by
+  decide +kernel
 
 private def cases [Lean.FromJson α] (file : String) (expected : Nat)
     (check : α → Except String Unit) : IO Unit := do
@@ -451,10 +470,12 @@ private def limits : Except String Unit := do
     unless n == cost do throw s!"instruction charge {s.take 24}: {n}, expected {cost}"
   for (s,cost) in [("^.$",0),("éx",6),("((éx))",6),("(?:(?:éx))",18),
       ("(?:ab|cd)",8),("a|c|e",12),("(?:a|c|e)",30),("[a-cb-df]",12),("\\W",30),
+      ("[\\x{D7FF}-\\x{E000}]",6),("[\\x{D7FF}\\x{E000}]",12),
+      ("[^\\x00-\\x{D7FF}\\x{E000}-\\x{10FFFF}]",6),
       ("[a-z]{512}",2),("(?:ab){0}",8),("(?:ab){512}",8),
       (times 1000 "(?:" ++ times 11200 "a" ++ times 1000 ")",33633600)] do
     let (a,_) ← Cel.Regex.Parser.parseAlt s.toList
-    let n := (Cel.Regex.Parser.shape a).closeRunes a
+    let n := (Cel.Regex.Parser.patternShape s.toList 1 false a).closeRunes a
     unless n == cost do throw s!"rune charge {s.take 24}: {n}, expected {cost}"
   for body in ["a|b|(?:a|b|zz)","(?:zz|a|b)|a|b","[ab]|(?:(?:a|b)|zz)","a|b|(?:a|b|(?:a|b|zz))"] do
     if Cel.Regex.accepts (times 998 "(" ++ body ++ times 998 ")") then

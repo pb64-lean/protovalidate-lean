@@ -3,37 +3,19 @@ module
 public import Protovalidate.Cel.Format
 import all Protovalidate.Cel.Format
 
-/-!
-Kernel-checked recognizer laws for `Protovalidate.Cel.Format`.
-
-The formats are trusted code: what ties them to protovalidate is the
-conformance battery (`//Test:format_corpus_test`), which is differential
-testing over a finite corpus. These theorems are the complementary kind of
-evidence — properties that hold for *every* input, proved once.
-
-They cover the tractable formats. The headline is `ipv4Value?_lt`: the value an
-accepted IPv4 address denotes really is a 32-bit number, which is what
-`isIpPrefix`'s host-bit masking (`v % 2 ^ (32 - len)`) silently assumes. The
-rest pin down documented shape claims (four dotted parts, the 253-character
-hostname bound, the port range, the accepted IP versions) so they cannot drift
-out of the implementation unnoticed.
-
-Not covered: the URI grammar, the email grammar, and IPv6 — each would need
-substantially more machinery, and none has a comparable arithmetic assumption
-riding on it.
--/
+/-! Universal recognizer bounds complement the finite `//Test:format_corpus_test` corpus. -/
 
 @[expose] public section
 
 namespace Cel.Format
 
+open CommonUtils
+
 /-! ## IPv4 -/
 
-/-- An octet is at most 255 — the strictness `ipv4Octet?`'s final guard states. -/
 theorem ipv4Octet?_le_255 {p : String} {v : Nat} (h : ipv4Octet? p = some v) : v ≤ 255 := by
-  simp only [ipv4Octet?] at h
-  repeat' first | split at h | cases h
-  omega
+  simp [ipv4Octet?, Net.Ipv4.parseOctet?, guard, Option.bind_eq_some_iff] at h
+  exact h.2.2 ▸ Nat.le_of_lt_succ h.2.1.1
 
 /-- Accumulating octets base-256 keeps the running value under `256 ^ n`
 (stated with the accumulator general so it inducts). -/
@@ -73,8 +55,7 @@ theorem ipv4Value?_length {s : String} {v : Nat} (h : ipv4Value? s = some v) :
     simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hlen
     exact hlen
 
-/-- **The value an accepted IPv4 address denotes is a 32-bit number.** This is
-what `isIpPrefix` assumes when it masks host bits with `v % 2 ^ (32 - len)`. -/
+/-- Every accepted IPv4 address denotes a 32-bit number. -/
 theorem ipv4Value?_lt {s : String} {v : Nat} (h : ipv4Value? s = some v) : v < 2 ^ 32 := by
   have hlen := ipv4Value?_length h
   simp only [ipv4Value?] at h
@@ -93,17 +74,31 @@ theorem isIpv4_splitOn_length {s : String} (h : isIpv4 s = true) :
 
 /-! ## Hostnames, ports, versions -/
 
-/-- The documented 253-character bound really is enforced (trailing dot
-included, as protovalidate counts it). -/
-theorem isHostname_length {s : String} (h : isHostname s = true) : s.length ≤ 253 := by
-  simp only [isHostname, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.1
+theorem isHostname_length {s : String} (h : isHostname s = true) : s.length ≤ 253 :=
+  Net.isHostname_length_le h
+
+private theorem decimal_fold {cs : List Char} {acc v : Nat}
+    (h : Digits.natOfDigits acc cs = some v) :
+    cs.foldl (fun acc c => acc * 10 + (c.toNat - 48)) acc = v := by
+  induction cs generalizing acc with
+  | nil => exact Option.some.inj h
+  | cons c cs ih =>
+    rw [Digits.natOfDigits] at h
+    split at h
+    · exact ih h
+    · contradiction
 
 /-- An accepted port denotes a number in the 16-bit range. -/
 theorem isPort_le {s : String} (h : isPort s = true) :
     s.toList.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0 ≤ 65535 := by
-  simp only [isPort, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.2
+  simp only [isPort, Bool.and_eq_true, Option.isSome_iff_exists] at h
+  obtain ⟨port, hp⟩ := h.2
+  have hn := (Net.parsePort?_eq_some_iff s port).mp hp
+  unfold Digits.parseNat? Digits.natOfDigitsFull at hn
+  split at hn
+  · contradiction
+  · rw [decimal_fold hn]
+    exact Net.parsePort?_le_65535 hp
 
 /-- Only versions 0, 4 and 6 are ever accepted: `isIp(s, 5)` is false for every
 `s`, matching protovalidate (whose conformance suite tests exactly that). -/

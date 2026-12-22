@@ -78,6 +78,7 @@ lean_assurance_test(
     # and tls13-lean). The theorems' axiom closures still traverse all of it.
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Grpc",
         "HaclStar",
         "Http2",
@@ -189,6 +190,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Grpc",
         "HaclStar",
         "Http2",

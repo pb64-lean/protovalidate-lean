@@ -4,6 +4,9 @@ open Lake DSL
 package «protovalidate-lean» where
   leanOptions := #[⟨`experimental.module, true⟩]
 
+require «lean-common-utils» from git
+  "https://github.com/pb64-lean/lean-common-utils.git" @ "1127e3438dcabe2920224714008a75466d5ea123"
+
 require «rules-lean-grpc» from git
   "https://github.com/pb64-lean/grpc-lean.git" @
     "4f64dbc49dcd8567b8591c0feebc077744d7c69b"

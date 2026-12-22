@@ -1,7 +1,7 @@
 import Test.SchemaFingerprint
 import Lean.Data.Json
 import Protovalidate.Codegen.Plugin
-import Protobuf.Base64
+import CommonUtils.Codecs.Base64
 
 open google.protobuf google.protobuf.compiler Protovalidate.Codegen
 
@@ -13,9 +13,16 @@ example : (Edition.fromInt32 17).isKnown = false := rfl
 private def expect (ok : Bool) (why : String) : Except String Unit :=
   unless ok do throw why
 
+private def decodeRequest (wire : String) : Except String CodeGeneratorRequest := do
+  -- Protobuf accepts whitespace and ignores unused bits in the last sextet.
+  let text := String.ofList (wire.toList.filter (!·.isWhitespace))
+  let some bytes := CommonUtils.Codecs.Base64.decode? { strict := false } text
+    | throw "invalid base64 request"
+  CodeGeneratorRequest.decode bytes |>.mapError toString
+
 private def plugin (wire : String) (defs : Array FileDescriptorProto) (grpc : Bool)
     (imports : Array String) : Except String String := do
-  let req ← CodeGeneratorRequest.decode (← Protobuf.Base64.decode wire) |>.mapError toString
+  let req ← decodeRequest wire
   let deps := ";".intercalate (imports.toList.map (· ++ "@External@ExternalValid"))
   -- The external child was generated with a base-only Principal, even
   -- when its parent imports a validator for that very same proto.
@@ -89,7 +96,7 @@ private def emitted (name text : String) (imports : Array String) : Except Strin
   | _ => throw s!"unmapped successful request {name}"
 
 private def messageCarriers (defs : Array FileDescriptorProto) (wire : String) : Except String Unit := do
-  let req ← CodeGeneratorRequest.decode (← Protobuf.Base64.decode wire) |>.mapError toString
+  let req ← decodeRequest wire
   let cat ← Catalog.ofRequest {req with proto_file := defs ++ req.proto_file}
   let ctx := cat.context (.msg "example.v1.Request")
   let field (owner key : String) : Except String CEL.Field :=

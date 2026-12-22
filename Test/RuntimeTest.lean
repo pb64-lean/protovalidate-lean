@@ -3700,6 +3700,10 @@ def main : IO Unit := do
   ck "hostname" "example.com".isHostname true
   -- One trailing dot is the DNS root and is accepted; two are not.
   ck "hostname trailing dot" "example.com.".isHostname true
+  let label := String.ofList (List.replicate 63 'a')
+  let fullName := ".".intercalate [label, label, label, (label.drop 2).toString]
+  ck "hostname at 253 characters" fullName.isHostname true
+  ck "hostname root dot counts toward limit" (fullName ++ ".").isHostname false
   ck "hostname double trailing dot" "example.com..".isHostname false
   ck "hostname hyphens" "-bad.com".isHostname false
   ck "hostname numeric tld" "abc.123".isHostname false
@@ -3726,10 +3730,14 @@ def main : IO Unit := do
   ck "ip any" ("::1".isIp) true
   -- RFC 4007 zone identifiers: any non-empty suffix after '%'.
   ck "ipv6 zone id" ("fe80::1%en0".isIp 6) true
+  ck "ipv6 zone with another percent" ("::%a%b".isIp 6) true
   ck "ipv6 empty zone id" ("fe80::1%".isIp 6) false
   ck "prefix strict ok" ("192.168.0.0/24".isIpPrefix 4 true) true
   ck "prefix strict host bits" ("192.168.0.1/24".isIpPrefix 4 true) false
   ck "prefix loose" ("192.168.0.1/24".isIpPrefix 4 false) true
+  ck "prefix mapped IPv4 host bits" ("::ffff:192.0.2.1/120".isIpPrefix 6 true) false
+  ck "prefix mapped IPv4 network" ("::ffff:192.0.2.0/120".isIpPrefix 6 true) true
+  ck "prefix leading zero" ("192.168.0.0/024".isIpPrefix 4 false) false
   ck "prefix len over" ("10.0.0.0/33".isIpPrefix 4 false) false
   -- A prefix admits no zone identifier.
   ck "prefix zone id" ("fe80::1%en0/64".isIpPrefix 6 false) false
@@ -3738,6 +3746,8 @@ def main : IO Unit := do
   ck "hostport v6" ("[::1]:80".isHostAndPort true) true
   ck "hostport v6 zone" ("[::1%en0]:80".isHostAndPort true) true
   ck "hostport big port" ("example.com:99999".isHostAndPort true) false
+  ck "hostport zero" ("example.com:0".isHostAndPort true) true
+  ck "hostport leading zero" ("example.com:080".isHostAndPort true) false
   -- Separators are found from the right: the zone eats the inner ']'.
   ck "hostport v6 zone bracket" ("[::0%00]]".isHostAndPort false) true
 
@@ -3753,6 +3763,9 @@ def main : IO Unit := do
   -- Percent-encoding in a host must spell a UTF-8 sequence.
   ck "uri host pct utf8" "https://foo%c3%96".isUri true
   ck "uri host pct bad utf8" "https://foo%c3x%96".isUri false
+  ck "uri host surrogate" "https://foo%ED%A0%80".isUri false
+  ck "uri host overlong" "https://foo%C0%AF".isUri false
+  ck "uri host last scalar" "https://foo%F4%8F%BF%BF".isUri true
   ck "uriref relative" "./relative/path".isUriRef true
   ck "uriref frag" "#frag".isUriRef true
   ck "uriref space" "a b".isUriRef false
@@ -3761,6 +3774,12 @@ def main : IO Unit := do
   ck "ts parse" ((Timestamp.parse? "2030-01-01T00:00:00Z").map (·.seconds) == some 1893456000) true
   ck "ts offset" ((Timestamp.parse? "2024-02-29T12:30:45.123456789+05:30").map (·.seconds) == some 1709190045) true
   ck "ts not leap" (Timestamp.parse? "2023-02-29T00:00:00Z").isSome false
+  ck "ts single-digit hour, decimal comma and offset limit"
+    ((Timestamp.parse? "1970-01-02T1:00:00,1234567899+24:60").map Timestamp.format ==
+      some "1970-01-01T00:00:00.123456789Z") true
+  ck "ts offset beyond limit" (Timestamp.parse? "1970-01-02T01:00:00+24:61").isSome false
+  ck "ts lowercase separator" (Timestamp.parse? "1970-01-01t00:00:00Z").isSome false
+  ck "ts lowercase zone" (Timestamp.parse? "1970-01-01T00:00:00z").isSome false
   ck "dur parse" ((Duration.parse? "1h2m3.5s").map (fun d => (d.seconds, d.nanos)) == some (3723, 500000000)) true
   ck "dur negative" ((Duration.parse? "-300ms").map (·.nanos) == some (-300000000)) true
   let nanos := fun s => (Duration.parse? s).map (·.toTotalNanos)

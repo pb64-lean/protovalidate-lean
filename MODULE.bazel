@@ -15,15 +15,21 @@ module(
 )
 
 # Base Lean build rules. Overrides are honored only when protovalidate_lean is
-# the root module; downstream consumers supply their own. rules_lean, the gRPC
-# libraries, http2-lean, and tls13-lean use public commit archives verified by
-# SHA-256.
+# the root module; downstream consumers supply their own.
 bazel_dep(name = "rules_lean", version = "0.1.0")
 archive_override(
     module_name = "rules_lean",
     integrity = "sha256-gqaNykmztEYMDSP01ykwB0FV3GUVpvuHs/xKlj4QsfY=",
     strip_prefix = "rules_lean-adb58bc254ef17660fe151877ec87247eda17756",
     urls = ["https://github.com/pb64-lean/rules_lean/archive/adb58bc254ef17660fe151877ec87247eda17756.tar.gz"],
+)
+
+bazel_dep(name = "lean-common-utils", version = "0.1.0", repo_name = "lean_common_utils")
+archive_override(
+    module_name = "lean-common-utils",
+    integrity = "sha256-Nh+ief3YtcykINvzv3fBifQQxXNXCIyzR+IXv6gaxvM=",
+    strip_prefix = "lean-common-utils-1127e3438dcabe2920224714008a75466d5ea123",
+    urls = ["https://github.com/pb64-lean/lean-common-utils/archive/1127e3438dcabe2920224714008a75466d5ea123.tar.gz"],
 )
 
 # Lean proto/gRPC codegen rules (lean_proto_library etc.), the protobuf

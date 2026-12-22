@@ -118,6 +118,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":certificates"],

@@ -32,6 +32,7 @@ _ASSURANCE_MODULE_PREFIXES = [
 # of it.
 _ASSURANCE_UNAUDITED_MODULE_PREFIXES = [
     "Binary",
+    "CommonUtils",
     "Grpc",
     "HaclStar",
     "Http2",

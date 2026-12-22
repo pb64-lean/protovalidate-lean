@@ -13,14 +13,16 @@ lake build
 .lake/build/bin/cel2lean 'this > 0'
 ```
 
-Bazel fetches public GitHub archives for `rules_lean`, `grpc-lean` (including
-its protobuf runtime and binary codec modules), `http2-lean`, and `tls13-lean`.
+Bazel fetches public GitHub archives for `rules_lean`, `lean-common-utils`,
+`grpc-lean` (including its protobuf runtime and binary codec modules),
+`http2-lean`, and `tls13-lean`.
 `MODULE.bazel` pins each archive to a commit and verifies it with SHA-256
 integrity. Lake pins its dependencies by commit using public GitHub URLs.
 
 | Repository | Pinned commit | GitHub archive integrity |
 | --- | --- | --- |
 | `rules_lean` | `adb58bc254ef17660fe151877ec87247eda17756` | `sha256-gqaNykmztEYMDSP01ykwB0FV3GUVpvuHs/xKlj4QsfY=` |
+| `lean-common-utils` | `1127e3438dcabe2920224714008a75466d5ea123` | `sha256-Nh+ief3YtcykINvzv3fBifQQxXNXCIyzR+IXv6gaxvM=` |
 | `grpc-lean` | `4f64dbc49dcd8567b8591c0feebc077744d7c69b` | `sha256-GzcqtNaJVYCbopxPzAKkAFMiq8yfgYjO3JLjGqEWLrg=` |
 | `http2-lean` | `5350b5c1be849925dad797f0bd4966588a3839ed` | `sha256-aOCe+qQSimDjTY/bReA9TdDH/JvKtYjIozCXgkEqUsA=` |
 | `tls13-lean` | `025ec49c68e3a6ef5f1745d3e3e52258b44a54c7` | `sha256-jWFaMc2SIsA/He6vezl9RIdiDr+XqG9FcnDx/SDYYI0=` |
@@ -230,8 +232,8 @@ of every principal theorem and the complete in-scope inventory of unsafe,
 partial, opaque, `@[implemented_by]`, `@[extern]`, and native dependencies.
 The 23 exact policies check 423 principal statement entries, including all
 238 original pins. [The parity gate](Test/Parity/README.md) checks the
-original statements, trust limits and audit scopes independently. Selected
-targets include
+original statements, trust limits and audit scopes independently.
+`CommonUtils` modules are audited in `lean-common-utils`. Selected targets include
 
 | target | principal theorems |
 |---|---|
@@ -943,15 +945,17 @@ correctness.
 
 ### Regex assurance
 
-`string.pattern` and CEL `matches` are decided at runtime by
-`Protovalidate.Cel.Regex`, a pure-Lean Pike VM. For every pattern and input,
-`Cel.Regex.recognize_iff` proves that a successful match is equivalent to a
-grammar derivation within the resource limits and a matching span of the
-input. Character classes denote unions of ranges, with a separate proof for
-complements of arbitrary overlapping intervals. The span semantics covers
-anchors, arbitrary start positions and nullable repetitions. The proof covers parsing, compilation and execution,
-including the VM's visited set and fuel. `checked_iff` and `rejected_iff`
-separate unsupported syntax from a valid pattern with no match.
+`Protovalidate.Cel.Regex` uses the pure-Lean Pike VM from
+`CommonUtils.Pattern.Regex` for `string.pattern` and CEL `matches`. CEL counts
+code points across the Unicode surrogate gap when checking class sizes.
+`Cel.Regex.recognize_iff` proves that a match succeeds exactly when the
+pattern has a grammar derivation within the resource limits and a matching
+span of the input. Character classes denote unions of ranges, with a separate
+proof for complements of overlapping intervals. The span semantics covers
+anchors, arbitrary start positions and nullable repetitions. The proof covers
+parsing, compilation and execution, including the VM's visited set and fuel.
+`checked_iff` and `rejected_iff` separate unsupported syntax from a valid
+pattern with no match.
 
 The grammar shares lexical operations and resource accounting with the
 parser. Agreement with Go 1.25.5 remains a differential test boundary.
@@ -1017,8 +1021,8 @@ bazel run //dev/oracle:formats -- "$(bazel info output_base)/external/protovalid
 The corpus gives finite evidence for the format grammars. The separate
 `//lean:format_laws_assurance` target pins the universal properties
 `ipv4Value?_lt`, `ipv4Value?_length`, `isHostname_length`, `isPort_le`
-and `isIp_version`. In particular, an accepted IPv4 address denotes a
-number below `2 ^ 32`, the bound needed for IP prefix masking.
+and `isIp_version`. An accepted IPv4 address denotes a number below
+`2 ^ 32`. Strict prefixes must equal their `CommonUtils.Net` canonical form.
 
 ## Layout and verification
 

@@ -50,6 +50,12 @@ def policy(label):
         if k.startswith("expected_") or k in ("allowed_axioms", "unaudited_module_prefixes", "module_prefixes"):
             limits[k] = ast.literal_eval(constants[value.id] if isinstance(value, ast.Name) else value)
     modules = limits.pop("module_prefixes")
+    # The snapshot predates CommonUtils. Require exactly that addition to
+    # each policy importing CEL, then check every original limit by digest.
+    if label not in {"//lean:boolean_laws_assurance", "//lean:schema_numeric_assurance"}:
+        prefixes = limits["unaudited_module_prefixes"]
+        assert prefixes.count("CommonUtils") == 1, label
+        prefixes.remove("CommonUtils")
     return len(types), digest(types), digest(limits), modules
 
 
@@ -107,4 +113,4 @@ if __name__ == "__main__":
         raise SystemExit("Assertion checking required")
     verify_policies()
     verify_tests()
-    print("114 legacy tests mapped, 18 exact policies and 238 types unchanged")
+    print("114 legacy tests mapped, 18 exact policies checked, 238 types unchanged")

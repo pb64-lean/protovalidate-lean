@@ -61,6 +61,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_schema_float_zero_laws"],
@@ -148,6 +149,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [
@@ -231,6 +233,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_schema_floating_laws"],
@@ -330,6 +333,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_source_float_witness"],
@@ -414,6 +418,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_source_unique_laws"],
@@ -516,6 +521,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_source_primitive_laws"],
@@ -752,6 +758,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_time_laws"],
@@ -806,6 +813,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_integer_laws"],
@@ -886,6 +894,7 @@ lean_library(
     name = "protovalidate_regex",
     srcs = ["Protovalidate/Cel/Regex.lean"],
     strip_module_prefix = "lean",
+    deps = ["@lean_common_utils//lean/CommonUtils/Pattern:regex"],
 )
 
 lean_library(
@@ -904,6 +913,13 @@ lean_library(
         ":protovalidate_cel_numeric",
         ":protovalidate_regex",
         "@grpc_lean_protobuf//Protobuf:well_known",
+        "@lean_common_utils//lean/CommonUtils/Codecs:hex",
+        "@lean_common_utils//lean/CommonUtils/Digits:core",
+        "@lean_common_utils//lean/CommonUtils/Net:cidr",
+        "@lean_common_utils//lean/CommonUtils/Net:host",
+        "@lean_common_utils//lean/CommonUtils/Net:ip",
+        "@lean_common_utils//lean/CommonUtils/Text:utf8",
+        "@lean_common_utils//lean/CommonUtils/Time:civil",
     ],
 )
 
@@ -985,10 +1001,10 @@ lean_assurance_test(
         # array (structural rules stated over the former).
         "Protovalidate.size_mapArray",
     ],
-    # The protobuf runtime the Cel shims import (well-known types and their
-    # codec substrate). Audited at its source, grpc_lean_protobuf.
+    # The protobuf runtime and pure utilities have their own audits.
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [
@@ -997,9 +1013,7 @@ lean_assurance_test(
     ],
 )
 
-# The Cel.Format recognizer laws must be theorems closing over no axiom beyond
-# the standard three. `ipv4Value?_lt` is the load-bearing one: isIpPrefix's
-# host-bit masking assumes exactly it.
+# Bounds and shape guarantees for the CEL format recognizers.
 lean_assurance_test(
     name = "format_laws_assurance",
     allowed_axioms = [
@@ -1033,8 +1047,10 @@ lean_assurance_test(
         "Cel.Format.isPort_le",
         "Cel.Format.isIp_version",
     ],
-    # The recognizers under proof; :runtime_assurance audits them.
-    unaudited_module_prefixes = ["Protovalidate.Cel.Format"],
+    unaudited_module_prefixes = [
+        "CommonUtils",
+        "Protovalidate.Cel.Format",
+    ],
     deps = [":protovalidate_format_laws"],
 )
 
@@ -1051,6 +1067,7 @@ lean_library(
     deps = [
         ":protovalidate_cel",
         ":protovalidate_source_syntax",
+        "@lean_common_utils//lean/CommonUtils/Codecs:hex",
     ],
 )
 
@@ -1150,7 +1167,7 @@ lean_assurance_test(
         "Cel.Regex.rejected_iff",
         "Cel.Regex.regexMatch_iff",
     ],
-    unaudited_module_prefixes = [],
+    unaudited_module_prefixes = ["CommonUtils"],
     deps = [":protovalidate_regex_laws"],
 )
 
@@ -1196,6 +1213,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_source_witness"],
@@ -1497,6 +1515,7 @@ lean_assurance_test(
     ],
     unaudited_module_prefixes = [
         "Binary",
+        "CommonUtils",
         "Protobuf",
     ],
     deps = [":protovalidate_schema_generated"],

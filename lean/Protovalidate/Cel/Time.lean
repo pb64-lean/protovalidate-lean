@@ -1,5 +1,7 @@
 module
 
+public import CommonUtils.Digits.Core
+public import CommonUtils.Time.Civil
 public import Protobuf.WellKnown
 public import Protovalidate.Cel.Decimal
 
@@ -144,55 +146,22 @@ namespace Cel
 
 namespace Time.Internal
 
-def takeDigits (cs : List Char) (n : Nat) : Option (Nat × List Char) := do
-  let ds := cs.take n
-  if ds.length != n || !ds.all Char.isDigit then none
-  else some (ds.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0, cs.drop n)
+open CommonUtils.Time.Clock
 
-def expect (cs : List Char) (c : Char) : Option (List Char) :=
-  match cs with
-  | c' :: rest => if c' == c then some rest else none
-  | [] => none
+/-- Go consumes all fractional digits but truncates to nanoseconds. -/
+def takeFraction (cs : List Char) : Option (Nat × List Char) := do
+  let ds := (cs.take 9).takeWhile Char.isDigit
+  let n ← CommonUtils.Digits.natOfDigitsFull ds
+  return (n * 10 ^ (9 - ds.length), cs.dropWhile Char.isDigit)
 
-def isLeap (y : Nat) : Bool :=
-  y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
-
-def daysInMonth (y m : Nat) : Nat :=
-  match m with
-  | 1 => 31 | 3 => 31 | 5 => 31 | 7 => 31 | 8 => 31 | 10 => 31 | 12 => 31
-  | 4 => 30 | 6 => 30 | 9 => 30 | 11 => 30
-  | 2 => if isLeap y then 29 else 28
-  | _ => 0
-
-/-- Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm,
-using Lean's floor division). -/
-def daysFromCivil (y : Int) (m d : Nat) : Int :=
-  let y := if m ≤ 2 then y - 1 else y
-  let era := y / 400
-  let yoe := y - era * 400
-  let mp := (Int.ofNat m + 9) % 12
-  let doy := (153 * mp + 2) / 5 + Int.ofNat d - 1
-  let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
-  era * 146097 + doe - 719468
-
-/-- Fractional seconds: up to nine digits, right-padded to nanoseconds. -/
-def takeFraction (cs : List Char) : Option (Nat × List Char) :=
-  let ds := cs.takeWhile Char.isDigit
-  if ds.isEmpty then none
-  else
-    let significant := ds.take 9
-    let value := significant.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0
-    let scale := 10 ^ (9 - significant.length)
-    some (value * scale, cs.drop ds.length)
-
+/-- Go accepts offset hours through 24 and minutes through 60. -/
 def offset? (cs : List Char) : Option Int := do
   match cs with
   | ['Z'] => some 0
   | sign :: rest =>
     let signum : Int ← if sign == '+' then some 1 else if sign == '-' then some (-1) else none
-    let (h, rest) ← takeDigits rest 2
-    let rest ← expect rest ':'
-    let (mi, rest) ← takeDigits rest 2
+    let (h, rest) ← readPair? rest
+    let (mi, rest) ← readPair? (← expect? ':' rest)
     if !rest.isEmpty || h > 24 || mi > 60 then none
     else some (signum * (Int.ofNat h * 3600 + Int.ofNat mi * 60))
   | [] => none
@@ -242,37 +211,26 @@ def durationFractionNanos (digits : List Char) (unit : Nat) : Nat :=
 
 end Time.Internal
 
-open Time.Internal in
-/-- Parse RFC 3339 and apply the offset to obtain UTC seconds. A protobuf
-Timestamp stores the instant (seconds and nanos) without the input offset. -/
+open Time.Internal CommonUtils.Time.Civil CommonUtils.Time.Clock in
+/-- Parse CEL-Go timestamp syntax and apply the offset before checking UTC bounds. -/
 def Timestamp.parse? (s : String) : Option Timestamp := do
-  let cs := s.toList
-  let (y, cs) ← takeDigits cs 4
-  let cs ← expect cs '-'
-  let (mo, cs) ← takeDigits cs 2
-  let cs ← expect cs '-'
-  let (d, cs) ← takeDigits cs 2
-  let cs ← match cs with
-    | 'T' :: rest => pure rest
-    | _ => none
-  let (h, cs) ← match cs with
-    | _ :: ':' :: _ => takeDigits cs 1
-    | _ => takeDigits cs 2
-  let cs ← expect cs ':'
-  let (mi, cs) ← takeDigits cs 2
-  let cs ← expect cs ':'
-  let (sec, cs) ← takeDigits cs 2
+  let (y, cs) ← readYear? s.toList
+  let (mo, cs) ← readPair? (← expect? '-' cs)
+  let (d, cs) ← readPair? (← expect? '-' cs)
+  guard (Date.mk y mo d).valid
+  let cs ← expect? 'T' cs
+  -- Go also accepts a single-digit hour and a decimal comma.
+  let cs := match cs with
+    | _ :: ':' :: _ => '0' :: cs
+    | _ => cs
+  let (time, cs) ← readHms? cs
   let (nanos, cs) ← match cs with
     | '.' :: rest | ',' :: rest => takeFraction rest
     | _ => some (0, cs)
   let off ← offset? cs
-  if mo < 1 || mo > 12 || d < 1 || d > daysInMonth y mo || h > 23 || mi > 59 || sec > 59 then
-    none
-  else
-    let days := daysFromCivil (Int.ofNat y) mo d
-    let secs := days * 86400 + Int.ofNat h * 3600 + Int.ofNat mi * 60 + Int.ofNat sec - off
-    if secs < -62135596800 || secs > 253402300799 then none
-    else some { seconds := Int64.ofInt secs, nanos := Int32.ofInt (Int.ofNat nanos) }
+  let secs := daysFromCivil y mo d * 86400 + Int.ofNat time - off
+  if secs < -62135596800 || secs > 253402300799 then none
+  else some { seconds := Int64.ofInt secs, nanos := Int32.ofInt (Int.ofNat nanos) }
 
 /-- CEL `timestamp(string)`. Invalid input maps to the zero timestamp (the
 total-function embedding; prefer `Timestamp.parse?` when failure matters). -/
@@ -323,25 +281,17 @@ def duration (s : String) : Duration := (Duration.parse? s).getD default
 
 def durationOk (s : String) : Bool := (Duration.parse? s).isSome
 
-/-- Canonical UTC RFC 3339 with a trailing `Z` and only significant
-fractional digits. Go's time.Time can retain the original offset in its
-location. The protobuf value stores only the UTC instant. The civil date
-calculation inverts `daysFromCivil` in the same March-based year. -/
+open CommonUtils.Time.Civil CommonUtils.Time.Clock CommonUtils.Digits in
+/-- UTC RFC 3339 with only significant fractional digits. -/
 def Timestamp.format (t : Timestamp) : String :=
-  let pad := fun (width n : Nat) =>
-    let s := toString n
-    Decimal.zeroes (width - s.length) ++ s
   let seconds := t.seconds.toInt
-  let day := (seconds / 86400 + 719468).toNat
-  let d := day % 146097
-  let y := (d - d / 1460 + d / 36524 - d / 146096) / 365
-  let doy := d - (365 * y + y / 4 - y / 100)
-  let mp := (5 * doy + 2) / 153
-  let year := day / 146097 * 400 + y + if mp ≥ 10 then 1 else 0
-  let date := pad 4 year ++ "-" ++ pad 2 ((mp + 2) % 12 + 1) ++ "-" ++ pad 2 (doy - (153 * mp + 2) / 5 + 1)
-  let s := (seconds % 86400).toNat
-  let frac := if t.nanos == 0 then "" else "." ++ ((pad 9 t.nanos.toInt.toNat).dropEndWhile (· == '0')).toString
-  date ++ "T" ++ pad 2 (s / 3600) ++ ":" ++ pad 2 (s / 60 % 60) ++ ":" ++ pad 2 (s % 60) ++ frac ++ "Z"
+  -- Preserve the date floor for out-of-range protobuf inputs.
+  let date := civilFromDays (max (daysFromCivil 0 3 1) (seconds / 86400))
+  let time := hms (seconds % 86400).toNat []
+  let frac := if t.nanos == 0 then "" else
+    "." ++ ((formatNatPadded 9 t.nanos.toInt.toNat).dropEndWhile (· == '0')).toString
+  formatNatPadded 4 date.year.toNat ++ "-" ++ formatNatPadded 2 date.month ++ "-" ++
+    formatNatPadded 2 date.day ++ "T" ++ String.ofList time ++ frac ++ "Z"
 
 /-- CEL-Go formats the adapted duration's floating-point seconds. -/
 def Duration.format (d : Duration) : String :=
